@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,6 +64,7 @@ import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Rule
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.UnfoldMore
@@ -81,10 +83,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -128,6 +129,8 @@ import com.example.ui.components.RibbonActionButton
 import com.example.ui.components.RibbonGroup
 import com.example.ui.components.RibbonPillButton
 import com.example.ui.components.SidebarSectionHeader
+import com.example.ui.components.ZoomPercentageIndicatorOverlay
+import com.example.ui.components.detectTwoFingerPinchZoom
 import com.example.ui.components.parseHexColor
 import com.example.ui.theme.CalcGreen
 import com.example.ui.theme.CellHeaderBgDark
@@ -136,6 +139,7 @@ import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.GridLineDark
 import com.example.ui.theme.GridLineLight
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.max
 
@@ -155,6 +159,11 @@ fun CalcEditorScreen(
     canUndo: Boolean,
     canRedo: Boolean,
     isDarkTheme: Boolean,
+    zoomPercent: Float = 100f,
+    onZoomChange: (Float) -> Unit = {},
+    openMenuIndex: Int? = null,
+    onToggleMenu: (Int) -> Unit = {},
+    onCloseMenu: () -> Unit = {},
     onBack: () -> Unit,
     onSwitchModule: (OfficeModule) -> Unit,
     onTitleChange: (String) -> Unit,
@@ -171,14 +180,26 @@ fun CalcEditorScreen(
     onShare: () -> Unit,
     onMessage: (String) -> Unit = {}
 ) {
-    BackHandler { onBack() }
+    BackHandler {
+        if (openMenuIndex != null) onCloseMenu() else onBack()
+    }
 
     val activeSheetIdx = workbook.activeSheetIndex.coerceIn(0, (workbook.sheets.size - 1).coerceAtLeast(0))
     val activeSheet = workbook.sheets.getOrNull(activeSheetIdx) ?: CalcSheet(name = "Hoja 1")
 
-    var selectedTab by remember { mutableIntStateOf(1) } // Inicio
     var sidebarOpen by remember { mutableStateOf(false) }
-    var zoomPercent by remember { mutableFloatStateOf(100f) }
+    var isPinchingZoom by remember { mutableStateOf(false) }
+    var showZoomHud by remember { mutableStateOf(false) }
+    val latestZoom by rememberUpdatedState(zoomPercent)
+
+    LaunchedEffect(zoomPercent, isPinchingZoom) {
+        if (isPinchingZoom) {
+            showZoomHud = true
+        } else if (showZoomHud) {
+            delay(1200)
+            showZoomHud = false
+        }
+    }
 
     var selectedCoord by remember(activeSheet.id) { mutableStateOf(CellCoord(0, 0)) }
     val selectedCell = activeSheet.cells[selectedCoord] ?: CalcCell()
@@ -419,31 +440,38 @@ fun CalcEditorScreen(
         // 2. Barra Notebookbar (Ribbon) de Calc
         NotebookbarRibbon(
             tabs = CALC_TABS,
-            selectedTabIndex = selectedTab,
+            selectedTabIndex = openMenuIndex,
             accentColor = CalcGreen,
-            onSelectTab = { selectedTab = it }
+            onSelectTab = onToggleMenu
         ) {
-            when (selectedTab) {
+            when (openMenuIndex) {
                 0 -> { // ARCHIVO
                     RibbonGroup("Libro") {
                         RibbonActionButton(
                             icon = Icons.Filled.NoteAdd,
                             label = "Nuevo",
                             accentColor = CalcGreen,
-                            onClick = { onNewDocument(OfficeModule.CALC) }
+                            onClick = { onCloseMenu(); onNewDocument(OfficeModule.CALC) }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.FolderOpen,
                             label = "Abrir",
                             accentColor = CalcGreen,
-                            onClick = onOpenFromDevice
+                            onClick = { onCloseMenu(); onOpenFromDevice() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Save,
                             label = "Guardar",
                             accentColor = CalcGreen,
                             active = hasUnsavedChanges,
-                            onClick = onSave
+                            onClick = { onCloseMenu(); onSave() }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.SaveAlt,
+                            label = "Guardar como",
+                            accentColor = CalcGreen,
+                            testTag = "calc_ribbon_save_as",
+                            onClick = { onCloseMenu(); onExportFile() }
                         )
                     }
                     RibbonGroup("Exportar", showEndDivider = false) {
@@ -451,25 +479,25 @@ fun CalcEditorScreen(
                             icon = Icons.Filled.SwapHoriz,
                             label = "CSV",
                             accentColor = CalcGreen,
-                            onClick = { onConvertFormat(DocumentFormat.CSV) }
+                            onClick = { onCloseMenu(); onConvertFormat(DocumentFormat.CSV) }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.SwapHoriz,
                             label = "XLSX",
                             accentColor = CalcGreen,
-                            onClick = { onConvertFormat(DocumentFormat.XLSX) }
+                            onClick = { onCloseMenu(); onConvertFormat(DocumentFormat.XLSX) }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.PictureAsPdf,
                             label = "PDF",
                             accentColor = CalcGreen,
-                            onClick = onExportPdf
+                            onClick = { onCloseMenu(); onExportPdf() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Print,
                             label = "Imprimir",
                             accentColor = CalcGreen,
-                            onClick = onShare
+                            onClick = { onCloseMenu(); onShare() }
                         )
                     }
                 }
@@ -482,6 +510,7 @@ fun CalcEditorScreen(
                             accentColor = CalcGreen,
                             onClick = {
                                 updateSelectedCellStyle { it.copy(fontSizeSp = (it.fontSizeSp - 1f).coerceAtLeast(9f)) }
+                                onCloseMenu()
                             }
                         )
                         Text(
@@ -495,6 +524,7 @@ fun CalcEditorScreen(
                             accentColor = CalcGreen,
                             onClick = {
                                 updateSelectedCellStyle { it.copy(fontSizeSp = (it.fontSizeSp + 1f).coerceAtMost(22f)) }
+                                onCloseMenu()
                             }
                         )
                         OfficeToolbarButton(
@@ -503,21 +533,21 @@ fun CalcEditorScreen(
                             accentColor = CalcGreen,
                             active = selectedStyle.bold,
                             testTag = "calc_bold_btn",
-                            onClick = { updateSelectedCellStyle { it.copy(bold = !it.bold) } }
+                            onClick = { updateSelectedCellStyle { it.copy(bold = !it.bold) }; onCloseMenu() }
                         )
                         OfficeToolbarButton(
                             icon = Icons.Filled.FormatItalic,
                             contentDescription = "Cursiva",
                             accentColor = CalcGreen,
                             active = selectedStyle.italic,
-                            onClick = { updateSelectedCellStyle { it.copy(italic = !it.italic) } }
+                            onClick = { updateSelectedCellStyle { it.copy(italic = !it.italic) }; onCloseMenu() }
                         )
                         OfficeToolbarButton(
                             icon = Icons.Filled.FormatUnderlined,
                             contentDescription = "Subrayado",
                             accentColor = CalcGreen,
                             active = selectedStyle.underline,
-                            onClick = { updateSelectedCellStyle { it.copy(underline = !it.underline) } }
+                            onClick = { updateSelectedCellStyle { it.copy(underline = !it.underline) }; onCloseMenu() }
                         )
                         Box {
                             OfficeColorToolbarButton(
@@ -543,6 +573,7 @@ fun CalcEditorScreen(
                                                 .clickable {
                                                     showTextColorMenu = false
                                                     updateSelectedCellStyle { it.copy(textColorHex = hex) }
+                                                    onCloseMenu()
                                                 }
                                         )
                                     }
@@ -573,6 +604,7 @@ fun CalcEditorScreen(
                                                 .clickable {
                                                     showFillColorMenu = false
                                                     updateSelectedCellStyle { it.copy(backgroundColorHex = hex) }
+                                                    onCloseMenu()
                                                 },
                                             contentAlignment = Alignment.Center
                                         ) {
@@ -589,7 +621,7 @@ fun CalcEditorScreen(
                             contentDescription = "Bordes de celda",
                             accentColor = CalcGreen,
                             active = selectedStyle.hasBorder,
-                            onClick = { updateSelectedCellStyle { it.copy(hasBorder = !it.hasBorder) } }
+                            onClick = { updateSelectedCellStyle { it.copy(hasBorder = !it.hasBorder) }; onCloseMenu() }
                         )
                     }
 
@@ -599,35 +631,35 @@ fun CalcEditorScreen(
                             contentDescription = "Izquierda",
                             accentColor = CalcGreen,
                             active = selectedStyle.align == TextAlignOption.LEFT,
-                            onClick = { updateSelectedCellStyle { it.copy(align = TextAlignOption.LEFT) } }
+                            onClick = { updateSelectedCellStyle { it.copy(align = TextAlignOption.LEFT) }; onCloseMenu() }
                         )
                         OfficeToolbarButton(
                             icon = Icons.Filled.FormatAlignCenter,
                             contentDescription = "Centrar",
                             accentColor = CalcGreen,
                             active = selectedStyle.align == TextAlignOption.CENTER,
-                            onClick = { updateSelectedCellStyle { it.copy(align = TextAlignOption.CENTER) } }
+                            onClick = { updateSelectedCellStyle { it.copy(align = TextAlignOption.CENTER) }; onCloseMenu() }
                         )
                         OfficeToolbarButton(
                             icon = Icons.AutoMirrored.Filled.FormatAlignRight,
                             contentDescription = "Derecha",
                             accentColor = CalcGreen,
                             active = selectedStyle.align == TextAlignOption.RIGHT,
-                            onClick = { updateSelectedCellStyle { it.copy(align = TextAlignOption.RIGHT) } }
+                            onClick = { updateSelectedCellStyle { it.copy(align = TextAlignOption.RIGHT) }; onCloseMenu() }
                         )
                         OfficeToolbarButton(
                             icon = Icons.AutoMirrored.Filled.WrapText,
                             contentDescription = "Ajustar texto",
                             accentColor = CalcGreen,
                             active = selectedStyle.wrapText,
-                            onClick = { updateSelectedCellStyle { it.copy(wrapText = !it.wrapText) } }
+                            onClick = { updateSelectedCellStyle { it.copy(wrapText = !it.wrapText) }; onCloseMenu() }
                         )
                         OfficeToolbarButton(
                             icon = Icons.Filled.MergeType,
                             contentDescription = "Combinar celdas",
                             accentColor = CalcGreen,
                             active = selectedStyle.isMergedHighlight,
-                            onClick = { updateSelectedCellStyle { it.copy(isMergedHighlight = !it.isMergedHighlight) } }
+                            onClick = { updateSelectedCellStyle { it.copy(isMergedHighlight = !it.isMergedHighlight) }; onCloseMenu() }
                         )
                     }
 
@@ -644,6 +676,7 @@ fun CalcEditorScreen(
                                         align = TextAlignOption.RIGHT
                                     )
                                 }
+                                onCloseMenu()
                             }
                         )
                         OfficeToolbarButton(
@@ -658,6 +691,7 @@ fun CalcEditorScreen(
                                         align = TextAlignOption.RIGHT
                                     )
                                 }
+                                onCloseMenu()
                             }
                         )
                         RibbonPillButton(
@@ -670,6 +704,7 @@ fun CalcEditorScreen(
                                         decimals = (it.decimals + 1).coerceAtMost(6)
                                     )
                                 }
+                                onCloseMenu()
                             }
                         )
                         RibbonPillButton(
@@ -682,6 +717,7 @@ fun CalcEditorScreen(
                                         decimals = (it.decimals - 1).coerceAtLeast(0)
                                     )
                                 }
+                                onCloseMenu()
                             }
                         )
                     }
@@ -692,26 +728,26 @@ fun CalcEditorScreen(
                             label = "Autosuma",
                             accentColor = CalcGreen,
                             testTag = "calc_autosum_btn",
-                            onClick = { insertAutoSum() }
+                            onClick = { insertAutoSum(); onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.AutoAwesome,
                             label = "Asistente IA",
                             accentColor = CalcGreen,
                             testTag = "calc_ai_ribbon_btn",
-                            onClick = { showCalcAiDialog = true }
+                            onClick = { showCalcAiDialog = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.ArrowUpward,
                             label = "A-Z",
                             accentColor = CalcGreen,
-                            onClick = { sortActiveColumn(ascending = true) }
+                            onClick = { sortActiveColumn(ascending = true); onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.ArrowDownward,
                             label = "Z-A",
                             accentColor = CalcGreen,
-                            onClick = { sortActiveColumn(ascending = false) }
+                            onClick = { sortActiveColumn(ascending = false); onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.FilterAlt,
@@ -720,6 +756,7 @@ fun CalcEditorScreen(
                             active = activeSheet.autoFilterEnabled,
                             onClick = {
                                 updateActiveSheet { it.copy(autoFilterEnabled = !it.autoFilterEnabled) }
+                                onCloseMenu()
                             }
                         )
                     }
@@ -732,7 +769,7 @@ fun CalcEditorScreen(
                             label = "Dinámica",
                             accentColor = CalcGreen,
                             testTag = "calc_insert_pivot",
-                            onClick = { generatePivotTableSheet() }
+                            onClick = { generatePivotTableSheet(); onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.BarChart,
@@ -751,6 +788,7 @@ fun CalcEditorScreen(
                                         )
                                     )
                                 }
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -769,6 +807,7 @@ fun CalcEditorScreen(
                                         )
                                     )
                                 }
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -787,6 +826,7 @@ fun CalcEditorScreen(
                                         )
                                     )
                                 }
+                                onCloseMenu()
                             }
                         )
                     }
@@ -798,32 +838,33 @@ fun CalcEditorScreen(
                             onClick = {
                                 formulaDraft = "[Imagen adjunta]"
                                 commitCellInput("[Imagen adjunta]")
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Link,
                             label = "Enlace",
                             accentColor = CalcGreen,
-                            onClick = { showLinkDialog = true }
+                            onClick = { showLinkDialog = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.AddComment,
                             label = "Comentario",
                             accentColor = CalcGreen,
                             active = !selectedCell.comment.isNullOrBlank(),
-                            onClick = { showCommentDialog = true }
+                            onClick = { showCommentDialog = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Functions,
                             label = "Función fx",
                             accentColor = CalcGreen,
-                            onClick = { showFunctionDialog = true }
+                            onClick = { showFunctionDialog = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.AutoAwesome,
                             label = "IA Fórmulas",
                             accentColor = CalcGreen,
-                            onClick = { showCalcAiDialog = true }
+                            onClick = { showCalcAiDialog = true; onCloseMenu() }
                         )
                     }
                 }
@@ -834,13 +875,13 @@ fun CalcEditorScreen(
                             icon = Icons.Filled.ArrowUpward,
                             label = "Orden A-Z",
                             accentColor = CalcGreen,
-                            onClick = { sortActiveColumn(ascending = true) }
+                            onClick = { sortActiveColumn(ascending = true); onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.ArrowDownward,
                             label = "Orden Z-A",
                             accentColor = CalcGreen,
-                            onClick = { sortActiveColumn(ascending = false) }
+                            onClick = { sortActiveColumn(ascending = false); onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.FilterAlt,
@@ -849,6 +890,7 @@ fun CalcEditorScreen(
                             active = activeSheet.autoFilterEnabled,
                             onClick = {
                                 updateActiveSheet { it.copy(autoFilterEnabled = !it.autoFilterEnabled) }
+                                onCloseMenu()
                             }
                         )
                     }
@@ -864,6 +906,7 @@ fun CalcEditorScreen(
                                         numericValidationCol = if (it.numericValidationCol == selectedCoord.col) null else selectedCoord.col
                                     )
                                 }
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -873,6 +916,7 @@ fun CalcEditorScreen(
                             active = activeSheet.groupedRowsCollapsed,
                             onClick = {
                                 updateActiveSheet { it.copy(groupedRowsCollapsed = !it.groupedRowsCollapsed) }
+                                onCloseMenu()
                             }
                         )
                     }
@@ -1051,6 +1095,13 @@ fun CalcEditorScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .detectTwoFingerPinchZoom(
+                    currentZoomProvider = { latestZoom },
+                    minZoom = 50f,
+                    maxZoom = 300f,
+                    onZoomChange = onZoomChange,
+                    onPinchActiveChange = { isPinchingZoom = it }
+                )
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // Tarjeta interactiva de Gráfico en Canvas si está activo
@@ -1065,9 +1116,9 @@ fun CalcEditorScreen(
                     )
                 }
 
-                val cellWidth = (92f * zoomScale.coerceIn(0.65f, 1.5f)).dp
-                val cellHeight = (30f * zoomScale.coerceIn(0.75f, 1.4f)).dp
-                val rowHeaderWidth = 42.dp
+                val cellWidth = (92f * zoomScale.coerceIn(0.5f, 3.0f)).dp
+                val cellHeight = (30f * zoomScale.coerceIn(0.5f, 3.0f)).dp
+                val rowHeaderWidth = (42f * zoomScale.coerceIn(0.75f, 1.8f)).dp
 
                 // Cabecera fija de columnas A - Z
                 Row(
@@ -1213,7 +1264,7 @@ fun CalcEditorScreen(
                                         if (evaluated != null) {
                                             Text(
                                                 text = evaluated.displayValue,
-                                                fontSize = (style.fontSizeSp * zoomScale.coerceIn(0.75f, 1.35f)).sp,
+                                                fontSize = (style.fontSizeSp * zoomScale.coerceIn(0.5f, 3.0f)).sp,
                                                 fontWeight = if (style.bold) FontWeight.Bold else FontWeight.Normal,
                                                 fontStyle = if (style.italic) FontStyle.Italic else FontStyle.Normal,
                                                 textDecoration = if (style.underline) TextDecoration.Underline else TextDecoration.None,
@@ -1350,6 +1401,26 @@ fun CalcEditorScreen(
                     }
                 )
             }
+
+            if (openMenuIndex != null) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onCloseMenu() }
+                )
+            }
+
+            ZoomPercentageIndicatorOverlay(
+                zoomPercent = zoomPercent,
+                visible = showZoomHud,
+                accentColor = CalcGreen,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+            )
         }
 
         // 5. Pestañas de hojas abajo (Hoja 1, Hoja 2, +)
@@ -1417,12 +1488,15 @@ fun CalcEditorScreen(
             }
         }
 
-        // 6. Barra de estado inferior con zoom (50% - 200%)
+        // 6. Barra de estado inferior con zoom (50% - 300%)
         OfficeStatusBarWithZoom(
             statusText = "$columnStats • ${activeSheet.name} • .${entity.formatExtension.uppercase()}",
             accentColor = CalcGreen,
             zoomPercent = zoomPercent,
-            onZoomChange = { zoomPercent = it }
+            onZoomChange = {
+                showZoomHud = true
+                onZoomChange(it)
+            }
         )
     }
 

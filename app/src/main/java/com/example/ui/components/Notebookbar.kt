@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -58,6 +61,7 @@ import com.example.model.OfficeModule
 import com.example.ui.theme.CalcGreen
 import com.example.ui.theme.ImpressAmber
 import com.example.ui.theme.WriterBlue
+import kotlin.math.roundToInt
 
 /**
  * Barra superior estilo Notebookbar con selector de módulo (Texto, Cálculo, Presentación),
@@ -278,7 +282,7 @@ private fun ModuleSwitcherChip(
 @Composable
 fun NotebookbarRibbon(
     tabs: List<String>,
-    selectedTabIndex: Int,
+    selectedTabIndex: Int?,
     accentColor: Color,
     onSelectTab: (Int) -> Unit,
     ribbonContent: @Composable RowScope.() -> Unit
@@ -288,7 +292,7 @@ fun NotebookbarRibbon(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Fila de pestañas compactas
+            // Fila de botones de menú superior (cerrados por defecto hasta que se pulsa uno)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -299,7 +303,7 @@ fun NotebookbarRibbon(
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 tabs.forEachIndexed { idx, tabLabel ->
-                    val selected = idx == selectedTabIndex
+                    val selected = selectedTabIndex != null && idx == selectedTabIndex
                     Column(
                         modifier = Modifier
                             .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
@@ -327,16 +331,24 @@ fun NotebookbarRibbon(
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            // Banda horizontal desplazable con grupos de comandos
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                content = ribbonContent
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            // Banda desplegable visible solo cuando hay un menú superior abierto
+            AnimatedVisibility(
+                visible = selectedTabIndex != null,
+                enter = expandVertically(),
+                exit = shrinkVertically()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        content = ribbonContent
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+            }
         }
     }
 }
@@ -493,9 +505,9 @@ fun OfficeStatusBarWithZoom(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Slider(
-                        value = zoomPercent,
-                        onValueChange = onZoomChange,
-                        valueRange = 50f..200f,
+                        value = zoomPercent.coerceIn(50f, 300f),
+                        onValueChange = { onZoomChange(it.coerceIn(50f, 300f)) },
+                        valueRange = 50f..300f,
                         colors = SliderDefaults.colors(
                             thumbColor = accentColor,
                             activeTrackColor = accentColor
@@ -505,11 +517,11 @@ fun OfficeStatusBarWithZoom(
                             .testTag("status_zoom_slider")
                     )
                     Text(
-                        text = "${zoomPercent.toInt()}%",
+                        text = "${zoomPercent.roundToInt()}%",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = accentColor,
-                        modifier = Modifier.width(38.dp)
+                        modifier = Modifier.width(42.dp)
                     )
                 }
             }

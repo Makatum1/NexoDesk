@@ -58,9 +58,11 @@ fun TextAiAssistantDialog(
     sourceText: String,
     accentColor: Color = WriterBlue,
     canModifyDocument: Boolean,
+    hasSelectionOrCursor: Boolean = false,
     onDismiss: () -> Unit,
     onAppendResult: ((String) -> Unit)? = null,
     onReplaceResult: ((String) -> Unit)? = null,
+    onInsertAtSelection: ((String) -> Unit)? = null,
     onSaveAsDocument: ((String) -> Unit)? = null,
     onCopiedMessage: (String) -> Unit = {}
 ) {
@@ -71,6 +73,7 @@ fun TextAiAssistantDialog(
     var isLoading by remember { mutableStateOf(false) }
     var aiResult by remember { mutableStateOf<String?>(null) }
     var aiError by remember { mutableStateOf<String?>(null) }
+    var confirmReplaceAllResult by remember { mutableStateOf<String?>(null) }
 
     fun runPrompt(instruction: String) {
         if (isLoading) return
@@ -157,35 +160,58 @@ fun TextAiAssistantDialog(
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Respuesta de la IA:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = accentColor)
                             Text(res, style = MaterialTheme.typography.bodySmall)
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                OutlinedButton(onClick = {
-                                    clipboard.setText(AnnotatedString(res))
-                                    onCopiedMessage("Respuesta copiada al portapapeles")
-                                }) {
-                                    Icon(Icons.Filled.ContentCopy, null, modifier = Modifier.size(14.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Copiar")
-                                }
-                                if (canModifyDocument && onAppendResult != null) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
                                     OutlinedButton(onClick = {
-                                        onAppendResult(res)
-                                        onDismiss()
-                                    }) { Text("Insertar al final") }
+                                        clipboard.setText(AnnotatedString(res))
+                                        onCopiedMessage("Respuesta copiada al portapapeles")
+                                    }) {
+                                        Icon(Icons.Filled.ContentCopy, null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Copiar")
+                                    }
+                                    if (canModifyDocument && onAppendResult != null) {
+                                        OutlinedButton(onClick = {
+                                            onAppendResult(res)
+                                            onDismiss()
+                                        }) { Text("Insertar al final") }
+                                    }
+                                    if (canModifyDocument && onReplaceResult != null) {
+                                        OutlinedButton(onClick = {
+                                            if (sourceText.isNotBlank()) {
+                                                confirmReplaceAllResult = res
+                                            } else {
+                                                onReplaceResult(res)
+                                                onDismiss()
+                                            }
+                                        }) { Text("Sustituir") }
+                                    }
                                 }
-                                if (canModifyDocument && onReplaceResult != null) {
-                                    OutlinedButton(onClick = {
-                                        onReplaceResult(res)
-                                        onDismiss()
-                                    }) { Text("Reemplazar") }
-                                }
-                                if (onSaveAsDocument != null) {
-                                    OutlinedButton(onClick = {
-                                        onSaveAsDocument(res)
-                                        onDismiss()
-                                    }) { Text("Guardar como documento") }
+                                if ((canModifyDocument && hasSelectionOrCursor && onInsertAtSelection != null) || onSaveAsDocument != null) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (canModifyDocument && hasSelectionOrCursor && onInsertAtSelection != null) {
+                                            OutlinedButton(onClick = {
+                                                onInsertAtSelection(res)
+                                                onDismiss()
+                                            }) { Text("En selección / cursor") }
+                                        }
+                                        if (onSaveAsDocument != null) {
+                                            OutlinedButton(onClick = {
+                                                onSaveAsDocument(res)
+                                                onDismiss()
+                                            }) { Text("Guardar como documento") }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -198,6 +224,27 @@ fun TextAiAssistantDialog(
             TextButton(onClick = onDismiss) { Text("Cerrar") }
         }
     )
+
+    confirmReplaceAllResult?.let { pendingReplacement ->
+        AlertDialog(
+            onDismissRequest = { confirmReplaceAllResult = null },
+            title = { Text("Sustituir documento completo") },
+            text = { Text("¿Sustituir todo el contenido del documento actual por el texto generado?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmReplaceAllResult = null
+                        onReplaceResult?.invoke(pendingReplacement)
+                        onDismiss()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accentColor)
+                ) { Text("Sustituir") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReplaceAllResult = null }) { Text("Cancelar") }
+            }
+        )
+    }
 }
 
 @Composable

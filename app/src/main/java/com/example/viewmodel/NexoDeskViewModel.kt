@@ -106,7 +106,10 @@ sealed interface PdfConversionUiState {
 
 data class PendingExport(
     val entity: DocumentEntity,
-    val asPdf: Boolean
+    val asPdf: Boolean,
+    val writerSnapshot: WriterDocument? = null,
+    val calcSnapshot: CalcWorkbook? = null,
+    val impressSnapshot: ImpressPresentation? = null
 )
 
 data class BrowserUiState(
@@ -152,6 +155,12 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
 
     private val _scanSaveProgressText = MutableStateFlow("")
     val scanSaveProgressText: StateFlow<String> = _scanSaveProgressText.asStateFlow()
+
+    private val _editorZoomPercent = MutableStateFlow(100f)
+    val editorZoomPercent: StateFlow<Float> = _editorZoomPercent.asStateFlow()
+
+    private val _openRibbonMenuIndex = MutableStateFlow<Int?>(null)
+    val openRibbonMenuIndex: StateFlow<Int?> = _openRibbonMenuIndex.asStateFlow()
 
     // Active Editor States + Undo/Redo stacks
     private val _writerDoc = MutableStateFlow<WriterDocument?>(null)
@@ -408,11 +417,24 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { preferences.setShowFormattingMarks(show) }
     }
 
+    fun setEditorZoomPercent(percent: Float) {
+        _editorZoomPercent.value = percent.coerceIn(50f, 300f)
+    }
+
+    fun toggleRibbonMenu(index: Int) {
+        _openRibbonMenuIndex.value = if (_openRibbonMenuIndex.value == index) null else index
+    }
+
+    fun closeRibbonMenu() {
+        _openRibbonMenuIndex.value = null
+    }
+
     fun navigateToBrowser() {
         viewModelScope.launch {
             if (_hasUnsavedChanges.value && settingsFlow.value.autoSaveEnabled) {
                 saveActiveDocument(silent = true)
             }
+            _openRibbonMenuIndex.value = null
             _activeScreen.value = ActiveScreen.Browser
             _writerDoc.value = null
             _calcWorkbook.value = null
@@ -423,6 +445,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun discardAndNavigateToBrowser() {
+        _openRibbonMenuIndex.value = null
         _activeScreen.value = ActiveScreen.Browser
         _writerDoc.value = null
         _calcWorkbook.value = null
@@ -454,6 +477,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
     fun openPdfInAnnotateMode(entity: DocumentEntity) {
         clearUndoRedo()
         _hasUnsavedChanges.value = false
+        _openRibbonMenuIndex.value = null
         _activeScreen.value = ActiveScreen.PdfViewer(entity, startInAnnotateMode = true)
     }
 
@@ -854,6 +878,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
             _isLoading.value = true
             clearUndoRedo()
             _hasUnsavedChanges.value = false
+            _openRibbonMenuIndex.value = null
             runCatching {
                 if (entity.format == DocumentFormat.PDF) {
                     _activeScreen.value = ActiveScreen.PdfViewer(entity)
@@ -1101,14 +1126,28 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun requestExport(entity: DocumentEntity, asPdf: Boolean) {
-        viewModelScope.launch {
-            if (_hasUnsavedChanges.value) saveActiveDocument(silent = true)
-            _pendingExport.value = PendingExport(entity, asPdf)
+        val activeScreenVal = _activeScreen.value
+        val activeMatchesEntity = when (activeScreenVal) {
+            is ActiveScreen.WriterEditor -> activeScreenVal.entity.id == entity.id
+            is ActiveScreen.CalcEditor -> activeScreenVal.entity.id == entity.id
+            is ActiveScreen.ImpressEditor -> activeScreenVal.entity.id == entity.id
+            else -> false
         }
+        _pendingExport.value = PendingExport(
+            entity = entity,
+            asPdf = asPdf,
+            writerSnapshot = if (activeMatchesEntity && entity.module == OfficeModule.WRITER) _writerDoc.value else null,
+            calcSnapshot = if (activeMatchesEntity && entity.module == OfficeModule.CALC) _calcWorkbook.value else null,
+            impressSnapshot = if (activeMatchesEntity && entity.module == OfficeModule.IMPRESS) _impressPresentation.value else null
+        )
     }
 
-    fun clearPendingExport() {
+    fun clearPendingExport(userCancelled: Boolean = false) {
+        val hadPending = _pendingExport.value != null
         _pendingExport.value = null
+        if (userCancelled && hadPending) {
+            _snackbarMessage.value = "Guardado como cancelado"
+        }
     }
 
     fun completeExportToUri(uri: Uri) {
@@ -1116,15 +1155,36 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         _pendingExport.value = null
         viewModelScope.launch {
             runCatching {
-                if (pending.asPdf) {
-                    repository.exportPdfToUri(pending.entity, uri)
-                    _snackbarMessage.value = "PDF exportado correctamente"
-                } else {
-                    repository.exportToUri(pending.entity, uri)
-                    _snackbarMessage.value = "Archivo guardado en el dispositivo"
+                when {
+                    pending.asPdf -> {
+                        repository.exportPdfToUri(
+                            entity = pending.entity,
+                            targetUri = uri,
+                            writerSnapshot = pending.writerSnapshot,
+                            calcSnapshot = pending.calcSnapshot,
+                            impressSnapshot = pending.impressSnapshot
+                        )
+                        _snackbarMessage.value = "PDF exportado correctamente"
+                    }
+                    pending.writerSnapshot != null -> {
+                        repository.exportWriterToUri(pending.entity.format, pending.writerSnapshot, uri)
+                        _snackbarMessage.value = "Copia guardada en la ubicación elegida"
+                    }
+                    pending.calcSnapshot != null -> {
+                        repository.exportCalcToUri(pending.entity.format, pending.calcSnapshot, uri)
+                        _snackbarMessage.value = "Copia guardada en la ubicación elegida"
+                    }
+                    pending.impressSnapshot != null -> {
+                        repository.exportImpressToUri(pending.entity.format, pending.impressSnapshot, uri)
+                        _snackbarMessage.value = "Copia guardada en la ubicación elegida"
+                    }
+                    else -> {
+                        repository.exportToUri(pending.entity, uri)
+                        _snackbarMessage.value = "Copia guardada en el dispositivo"
+                    }
                 }
             }.onFailure {
-                _snackbarMessage.value = "Error al exportar: ${it.localizedMessage}"
+                _snackbarMessage.value = "Error al guardar copia: ${it.localizedMessage ?: "error inesperado"}"
             }
         }
     }

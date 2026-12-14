@@ -10,6 +10,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,10 +71,10 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.TextFields
@@ -97,10 +99,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -154,6 +156,8 @@ import com.example.ui.components.RibbonGroup
 import com.example.ui.components.RibbonPillButton
 import com.example.ui.components.SidebarSectionHeader
 import com.example.ui.components.TextAiAssistantDialog
+import com.example.ui.components.ZoomPercentageIndicatorOverlay
+import com.example.ui.components.detectTwoFingerPinchZoom
 import com.example.ui.components.parseHexColor
 import com.example.ui.components.rememberNexoDeskTtsController
 import com.example.ui.components.rememberVoiceDictationLauncher
@@ -163,6 +167,7 @@ import com.example.ui.theme.PaperDark
 import com.example.ui.theme.PaperWhite
 import com.example.ui.theme.WriterBlue
 import com.example.ui.theme.officeFontFamilyByName
+import kotlinx.coroutines.delay
 
 private val WRITER_TABS = listOf("Archivo", "Inicio", "Insertar", "Disposición", "Revisar")
 private val WRITER_FONT_NAMES = listOf("Inter", "Liberation Serif", "JetBrains Mono")
@@ -356,7 +361,7 @@ private class ContinuousWriterVisualTransformation(
         paragraphs.forEachIndexed { idx, p ->
             val pTransStart = builder.length
             val s = p.style
-            val scaledSp = (s.fontSizeSp * zoomScale.coerceIn(0.65f, 1.55f)).sp
+            val scaledSp = (s.fontSizeSp * zoomScale.coerceIn(0.5f, 3.0f)).sp
 
             val prefix = when (p.kind) {
                 ParagraphKind.BULLET -> {
@@ -505,6 +510,11 @@ fun WriterEditorScreen(
     canRedo: Boolean,
     showFormattingMarks: Boolean,
     isDarkTheme: Boolean,
+    zoomPercent: Float = 100f,
+    onZoomChange: (Float) -> Unit = {},
+    openMenuIndex: Int? = null,
+    onToggleMenu: (Int) -> Unit = {},
+    onCloseMenu: () -> Unit = {},
     onBack: () -> Unit,
     onSwitchModule: (OfficeModule) -> Unit,
     onTitleChange: (String) -> Unit,
@@ -515,7 +525,6 @@ fun WriterEditorScreen(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onSave: () -> Unit,
-    onConvertFormat: (DocumentFormat) -> Unit,
     onExportFile: () -> Unit,
     onExportPdf: () -> Unit,
     onShare: () -> Unit,
@@ -531,12 +540,29 @@ fun WriterEditorScreen(
         }
     }
 
-    BackHandler { requestExit() }
+    BackHandler {
+        when {
+            openMenuIndex != null -> onCloseMenu()
+            showUnsavedExitDialog -> showUnsavedExitDialog = false
+            else -> requestExit()
+        }
+    }
 
     val clipboard = LocalClipboardManager.current
-    var selectedTab by remember { mutableIntStateOf(1) } // Pestaña "Inicio" activa por defecto
     var sidebarOpen by remember { mutableStateOf(false) }
-    var zoomPercent by remember { mutableFloatStateOf(100f) }
+    var isPinchingZoom by remember { mutableStateOf(false) }
+    var showZoomHud by remember { mutableStateOf(false) }
+    var forceCursorEndNonce by remember { mutableIntStateOf(0) }
+    val latestZoom by rememberUpdatedState(zoomPercent)
+
+    LaunchedEffect(zoomPercent, isPinchingZoom) {
+        if (isPinchingZoom) {
+            showZoomHud = true
+        } else if (showZoomHud) {
+            delay(1200)
+            showZoomHud = false
+        }
+    }
 
     // Rango de párrafos seleccionados actualmente (por cursor o selección multilínea)
     var activeStartBlockIdx by remember(entity.id) { mutableIntStateOf(0) }
@@ -651,6 +677,27 @@ fun WriterEditorScreen(
         commitDoc(document.copy(blocks = list), summary)
     }
 
+    fun appendAiTextAtDocumentEnd(aiText: String) {
+        val newParagraphs = aiText.split("\n").map { WriterBlock.Paragraph(text = it) }
+            .ifEmpty { listOf(WriterBlock.Paragraph(text = "")) }
+        val isSingleBlankDoc = document.blocks.size == 1 &&
+            (document.blocks.firstOrNull() as? WriterBlock.Paragraph)?.text?.isBlank() == true
+        val finalBlocks = if (isSingleBlankDoc) newParagraphs else (document.blocks + newParagraphs)
+        commitDoc(document.copy(blocks = finalBlocks), "Texto IA insertado al final")
+        activeStartBlockIdx = (finalBlocks.size - 1).coerceAtLeast(0)
+        activeEndBlockIdx = activeStartBlockIdx
+        forceCursorEndNonce++
+    }
+
+    fun replaceDocumentWithAiText(aiText: String) {
+        val newParagraphs = aiText.split("\n").map { WriterBlock.Paragraph(text = it) }
+            .ifEmpty { listOf(WriterBlock.Paragraph(text = "")) }
+        commitDoc(document.copy(blocks = newParagraphs), "Documento sustituido con IA")
+        activeStartBlockIdx = (newParagraphs.size - 1).coerceAtLeast(0)
+        activeEndBlockIdx = activeStartBlockIdx
+        forceCursorEndNonce++
+    }
+
     val darkBackdrop = isDarkTheme
     val backdropColor = if (darkBackdrop) CanvasBackdropDark else CanvasBackdropLight
     val paperColor = if (darkBackdrop) PaperDark else PaperWhite
@@ -742,32 +789,39 @@ fun WriterEditorScreen(
         } else {
         NotebookbarRibbon(
             tabs = WRITER_TABS,
-            selectedTabIndex = selectedTab,
+            selectedTabIndex = openMenuIndex,
             accentColor = WriterBlue,
-            onSelectTab = { selectedTab = it }
+            onSelectTab = onToggleMenu
         ) {
-            when (selectedTab) {
-                0 -> { // ARCHIVO
+            when (openMenuIndex) {
+                0 -> { // ARCHIVO (4 botones en Documento + 2 en Exportar e Imprimir)
                     RibbonGroup("Documento") {
                         RibbonActionButton(
                             icon = Icons.Filled.NoteAdd,
                             label = "Nuevo",
                             accentColor = WriterBlue,
                             testTag = "writer_ribbon_new",
-                            onClick = { onNewDocument(OfficeModule.WRITER) }
+                            onClick = { onCloseMenu(); onNewDocument(OfficeModule.WRITER) }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.FolderOpen,
                             label = "Abrir",
                             accentColor = WriterBlue,
-                            onClick = onOpenFromDevice
+                            onClick = { onCloseMenu(); onOpenFromDevice() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Save,
                             label = "Guardar",
                             accentColor = WriterBlue,
                             active = hasUnsavedChanges,
-                            onClick = onSave
+                            onClick = { onCloseMenu(); onSave() }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.SaveAlt,
+                            label = "Guardar como",
+                            accentColor = WriterBlue,
+                            testTag = "writer_ribbon_save_as",
+                            onClick = { onCloseMenu(); onExportFile() }
                         )
                     }
                     RibbonGroup("Exportar e Imprimir", showEndDivider = false) {
@@ -776,19 +830,13 @@ fun WriterEditorScreen(
                             label = "PDF",
                             accentColor = WriterBlue,
                             testTag = "writer_ribbon_pdf",
-                            onClick = onExportPdf
-                        )
-                        RibbonActionButton(
-                            icon = Icons.Filled.SwapHoriz,
-                            label = "A .${entity.format.counterpartFormat().extension.uppercase()}",
-                            accentColor = WriterBlue,
-                            onClick = { onConvertFormat(entity.format.counterpartFormat()) }
+                            onClick = { onCloseMenu(); onExportPdf() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Print,
                             label = "Imprimir",
                             accentColor = WriterBlue,
-                            onClick = onShare
+                            onClick = { onCloseMenu(); onShare() }
                         )
                     }
                 }
@@ -804,6 +852,7 @@ fun WriterEditorScreen(
                                 if (clipText.isNotEmpty()) {
                                     insertTextAtCursor(clipText, "Texto pegado")
                                 }
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -822,6 +871,7 @@ fun WriterEditorScreen(
                                         updateSelectedParagraphs("Párrafo cortado") { it.copy(text = "") }
                                     }
                                 }
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -839,6 +889,7 @@ fun WriterEditorScreen(
                                 if (toCopy.isNotEmpty()) {
                                     clipboard.setText(AnnotatedString(toCopy))
                                 }
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -849,6 +900,7 @@ fun WriterEditorScreen(
                             testTag = "writer_format_painter",
                             onClick = {
                                 formatPainterStyle = if (formatPainterStyle == null) activeStyle else null
+                                onCloseMenu()
                             }
                         )
                     }
@@ -872,6 +924,7 @@ fun WriterEditorScreen(
                                             updateSelectedParagraphs("Fuente: $font") { p ->
                                                 p.copy(style = p.style.copy(fontFamilyName = font))
                                             }
+                                            onCloseMenu()
                                         }
                                     )
                                 }
@@ -885,6 +938,7 @@ fun WriterEditorScreen(
                                 updateSelectedParagraphs { p ->
                                     p.copy(style = p.style.copy(fontSizeSp = (p.style.fontSizeSp - 2f).coerceAtLeast(10f)))
                                 }
+                                onCloseMenu()
                             }
                         )
                         Text(
@@ -900,6 +954,7 @@ fun WriterEditorScreen(
                                 updateSelectedParagraphs { p ->
                                     p.copy(style = p.style.copy(fontSizeSp = (p.style.fontSizeSp + 2f).coerceAtMost(36f)))
                                 }
+                                onCloseMenu()
                             }
                         )
                         OfficeToolbarButton(
@@ -913,6 +968,7 @@ fun WriterEditorScreen(
                                 updateSelectedParagraphs("Negrita") { p ->
                                     p.copy(style = p.style.copy(bold = nextBold))
                                 }
+                                onCloseMenu()
                             }
                         )
                         OfficeToolbarButton(
@@ -926,6 +982,7 @@ fun WriterEditorScreen(
                                 updateSelectedParagraphs("Cursiva") { p ->
                                     p.copy(style = p.style.copy(italic = nextItalic))
                                 }
+                                onCloseMenu()
                             }
                         )
                         OfficeToolbarButton(
@@ -938,6 +995,7 @@ fun WriterEditorScreen(
                                 updateSelectedParagraphs("Subrayado") { p ->
                                     p.copy(style = p.style.copy(underline = nextUnderline))
                                 }
+                                onCloseMenu()
                             }
                         )
                         OfficeToolbarButton(
@@ -950,6 +1008,7 @@ fun WriterEditorScreen(
                                 updateSelectedParagraphs("Tachado") { p ->
                                     p.copy(style = p.style.copy(strikethrough = nextStrike))
                                 }
+                                onCloseMenu()
                             }
                         )
                         Box {
@@ -985,6 +1044,7 @@ fun WriterEditorScreen(
                                                     updateSelectedParagraphs("Color de texto") { p ->
                                                         p.copy(style = p.style.copy(textColorHex = hex))
                                                     }
+                                                    onCloseMenu()
                                                 }
                                         )
                                     }
@@ -1023,6 +1083,7 @@ fun WriterEditorScreen(
                                                     updateSelectedParagraphs("Resaltado") { p ->
                                                         p.copy(style = p.style.copy(highlightColorHex = hex))
                                                     }
+                                                    onCloseMenu()
                                                 },
                                             contentAlignment = Alignment.Center
                                         ) {
@@ -1047,6 +1108,7 @@ fun WriterEditorScreen(
                                 updateSelectedParagraphs("Formato limpiado") { p ->
                                     p.copy(kind = ParagraphKind.NORMAL, style = WriterTextStyle())
                                 }
+                                onCloseMenu()
                             }
                         )
                     }
@@ -1064,6 +1126,7 @@ fun WriterEditorScreen(
                                     ParagraphKind.BULLET
                                 }
                                 updateSelectedParagraphs("Lista con viñetas") { p -> p.copy(kind = nextKind) }
+                                onCloseMenu()
                             }
                         )
                         OfficeToolbarButton(
@@ -1078,6 +1141,7 @@ fun WriterEditorScreen(
                                     ParagraphKind.NUMBERED
                                 }
                                 updateSelectedParagraphs("Lista numerada") { p -> p.copy(kind = nextKind) }
+                                onCloseMenu()
                             }
                         )
                         OfficeToolbarButton(
@@ -1088,6 +1152,7 @@ fun WriterEditorScreen(
                                 updateSelectedParagraphs { p ->
                                     p.copy(style = p.style.copy(indentLevel = (p.style.indentLevel - 1).coerceAtLeast(0)))
                                 }
+                                onCloseMenu()
                             }
                         )
                         OfficeToolbarButton(
@@ -1098,6 +1163,7 @@ fun WriterEditorScreen(
                                 updateSelectedParagraphs { p ->
                                     p.copy(style = p.style.copy(indentLevel = (p.style.indentLevel + 1).coerceAtMost(4)))
                                 }
+                                onCloseMenu()
                             }
                         )
                         OfficeToolbarButton(
@@ -1105,28 +1171,28 @@ fun WriterEditorScreen(
                             contentDescription = "Alinear a la izquierda",
                             accentColor = WriterBlue,
                             active = activeStyle.align == TextAlignOption.LEFT,
-                            onClick = { updateSelectedParagraphs { it.copy(style = it.style.copy(align = TextAlignOption.LEFT)) } }
+                            onClick = { updateSelectedParagraphs { it.copy(style = it.style.copy(align = TextAlignOption.LEFT)) }; onCloseMenu() }
                         )
                         OfficeToolbarButton(
                             icon = Icons.Filled.FormatAlignCenter,
                             contentDescription = "Centrar",
                             accentColor = WriterBlue,
                             active = activeStyle.align == TextAlignOption.CENTER,
-                            onClick = { updateSelectedParagraphs { it.copy(style = it.style.copy(align = TextAlignOption.CENTER)) } }
+                            onClick = { updateSelectedParagraphs { it.copy(style = it.style.copy(align = TextAlignOption.CENTER)) }; onCloseMenu() }
                         )
                         OfficeToolbarButton(
                             icon = Icons.AutoMirrored.Filled.FormatAlignRight,
                             contentDescription = "Alinear a la derecha",
                             accentColor = WriterBlue,
                             active = activeStyle.align == TextAlignOption.RIGHT,
-                            onClick = { updateSelectedParagraphs { it.copy(style = it.style.copy(align = TextAlignOption.RIGHT)) } }
+                            onClick = { updateSelectedParagraphs { it.copy(style = it.style.copy(align = TextAlignOption.RIGHT)) }; onCloseMenu() }
                         )
                         OfficeToolbarButton(
                             icon = Icons.Filled.FormatAlignJustify,
                             contentDescription = "Justificar",
                             accentColor = WriterBlue,
                             active = activeStyle.align == TextAlignOption.JUSTIFY,
-                            onClick = { updateSelectedParagraphs { it.copy(style = it.style.copy(align = TextAlignOption.JUSTIFY)) } }
+                            onClick = { updateSelectedParagraphs { it.copy(style = it.style.copy(align = TextAlignOption.JUSTIFY)) }; onCloseMenu() }
                         )
                         OfficeToolbarButton(
                             icon = Icons.Filled.FormatLineSpacing,
@@ -1142,6 +1208,7 @@ fun WriterEditorScreen(
                                 updateSelectedParagraphs("Interlineado ${"%.2f".format(next)}") { p ->
                                     p.copy(style = p.style.copy(lineSpacingMultiplier = next))
                                 }
+                                onCloseMenu()
                             }
                         )
                     }
@@ -1168,6 +1235,7 @@ fun WriterEditorScreen(
                                             )
                                         )
                                     }
+                                    onCloseMenu()
                                 }
                             )
                         }
@@ -1183,6 +1251,7 @@ fun WriterEditorScreen(
                             testTag = "writer_insert_pagebreak",
                             onClick = {
                                 insertBlockAfterCursor(WriterBlock.HorizontalRule(), "Salto de página insertado")
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -1190,7 +1259,7 @@ fun WriterEditorScreen(
                             label = "Tabla",
                             accentColor = WriterBlue,
                             testTag = "writer_insert_table",
-                            onClick = { showTablePickerDialog = true }
+                            onClick = { showTablePickerDialog = true; onCloseMenu() }
                         )
                     }
                     RibbonGroup("Elementos") {
@@ -1211,19 +1280,20 @@ fun WriterEditorScreen(
                                     ),
                                     "Imagen insertada"
                                 )
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Link,
                             label = "Enlace",
                             accentColor = WriterBlue,
-                            onClick = { showLinkDialog = true }
+                            onClick = { showLinkDialog = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.AddComment,
                             label = "Comentario",
                             accentColor = WriterBlue,
-                            onClick = { showCommentDialog = true }
+                            onClick = { showCommentDialog = true; onCloseMenu() }
                         )
                     }
                     RibbonGroup("Encabezado y Texto", showEndDivider = false) {
@@ -1232,7 +1302,7 @@ fun WriterEditorScreen(
                             label = "Encab./Pie",
                             accentColor = WriterBlue,
                             active = document.headerText.isNotBlank() || document.footerText.isNotBlank(),
-                            onClick = { showHeaderFooterDialog = true }
+                            onClick = { showHeaderFooterDialog = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Numbers,
@@ -1241,13 +1311,14 @@ fun WriterEditorScreen(
                             active = document.showPageNumbers,
                             onClick = {
                                 commitDoc(document.copy(showPageNumbers = !document.showPageNumbers))
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Tag,
                             label = "Símbolos",
                             accentColor = WriterBlue,
-                            onClick = { showSpecialCharsDialog = true }
+                            onClick = { showSpecialCharsDialog = true; onCloseMenu() }
                         )
                     }
                 }
@@ -1259,7 +1330,7 @@ fun WriterEditorScreen(
                                 label = lbl,
                                 accentColor = WriterBlue,
                                 active = document.pageMarginDp == dpVal,
-                                onClick = { commitDoc(document.copy(pageMarginDp = dpVal), "Márgenes: $lbl") }
+                                onClick = { commitDoc(document.copy(pageMarginDp = dpVal), "Márgenes: $lbl"); onCloseMenu() }
                             )
                         }
                     }
@@ -1276,19 +1347,20 @@ fun WriterEditorScreen(
                                     PageOrientation.PORTRAIT
                                 }
                                 commitDoc(document.copy(orientation = next), "Orientación: ${next.spanishLabel}")
+                                onCloseMenu()
                             }
                         )
                         RibbonPillButton(
                             label = "A4",
                             accentColor = WriterBlue,
                             active = document.pageSize == PageSizeOption.A4,
-                            onClick = { commitDoc(document.copy(pageSize = PageSizeOption.A4)) }
+                            onClick = { commitDoc(document.copy(pageSize = PageSizeOption.A4)); onCloseMenu() }
                         )
                         RibbonPillButton(
                             label = "Carta",
                             accentColor = WriterBlue,
                             active = document.pageSize == PageSizeOption.LETTER,
-                            onClick = { commitDoc(document.copy(pageSize = PageSizeOption.LETTER)) }
+                            onClick = { commitDoc(document.copy(pageSize = PageSizeOption.LETTER)); onCloseMenu() }
                         )
                     }
                     RibbonGroup("Columnas", showEndDivider = false) {
@@ -1298,7 +1370,7 @@ fun WriterEditorScreen(
                                 label = "$cols col.",
                                 accentColor = WriterBlue,
                                 active = document.columnCount == cols,
-                                onClick = { commitDoc(document.copy(columnCount = cols), "Columnas: $cols") }
+                                onClick = { commitDoc(document.copy(columnCount = cols), "Columnas: $cols"); onCloseMenu() }
                             )
                         }
                     }
@@ -1310,13 +1382,13 @@ fun WriterEditorScreen(
                             icon = Icons.Filled.Spellcheck,
                             label = "Ortografía",
                             accentColor = WriterBlue,
-                            onClick = { showSpellCheckDialog = true }
+                            onClick = { showSpellCheckDialog = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.TextFields,
                             label = "Palabras",
                             accentColor = WriterBlue,
-                            onClick = { showWordCountDialog = true }
+                            onClick = { showWordCountDialog = true; onCloseMenu() }
                         )
                     }
                     RibbonGroup("Control de cambios") {
@@ -1327,6 +1399,7 @@ fun WriterEditorScreen(
                             active = document.trackChangesEnabled,
                             onClick = {
                                 commitDoc(document.copy(trackChangesEnabled = !document.trackChangesEnabled))
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -1334,7 +1407,7 @@ fun WriterEditorScreen(
                             label = "Aceptar",
                             accentColor = WriterBlue,
                             enabled = document.trackedChanges.isNotEmpty(),
-                            onClick = { commitDoc(document.copy(trackedChanges = emptyList())) }
+                            onClick = { commitDoc(document.copy(trackedChanges = emptyList())); onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Close,
@@ -1344,6 +1417,7 @@ fun WriterEditorScreen(
                             onClick = {
                                 commitDoc(document.copy(trackedChanges = emptyList()))
                                 onUndo()
+                                onCloseMenu()
                             }
                         )
                     }
@@ -1352,14 +1426,14 @@ fun WriterEditorScreen(
                             icon = Icons.Filled.AddComment,
                             label = "Insertar",
                             accentColor = WriterBlue,
-                            onClick = { showCommentDialog = true }
+                            onClick = { showCommentDialog = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Visibility,
                             label = "Mostrar (${document.comments.size})",
                             accentColor = WriterBlue,
                             active = showCommentsStrip,
-                            onClick = { showCommentsStrip = !showCommentsStrip }
+                            onClick = { showCommentsStrip = !showCommentsStrip; onCloseMenu() }
                         )
                     }
                     RibbonGroup("Lectura, Voz e IA", showEndDivider = false) {
@@ -1369,7 +1443,7 @@ fun WriterEditorScreen(
                             accentColor = WriterBlue,
                             active = isReadingMode,
                             testTag = "writer_read_mode_btn",
-                            onClick = { isReadingMode = true }
+                            onClick = { isReadingMode = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = if (ttsController.isSpeaking) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
@@ -1383,6 +1457,7 @@ fun WriterEditorScreen(
                                 } else {
                                     ttsController.speak(extractPlainDocumentText(), onUnavailable = onMessage)
                                 }
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -1390,14 +1465,14 @@ fun WriterEditorScreen(
                             label = "Dictar",
                             accentColor = WriterBlue,
                             testTag = "writer_dictate_btn",
-                            onClick = startVoiceDictation
+                            onClick = { onCloseMenu(); startVoiceDictation() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.AutoAwesome,
                             label = "Asistente IA",
                             accentColor = WriterBlue,
                             testTag = "writer_ai_btn",
-                            onClick = { showAiAssistantDialog = true }
+                            onClick = { showAiAssistantDialog = true; onCloseMenu() }
                         )
                     }
                 }
@@ -1446,18 +1521,29 @@ fun WriterEditorScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .detectTwoFingerPinchZoom(
+                    currentZoomProvider = { latestZoom },
+                    minZoom = 50f,
+                    maxZoom = 300f,
+                    onZoomChange = onZoomChange,
+                    onPinchActiveChange = { isPinchingZoom = it }
+                )
         ) {
+            val zoomedHorizontalScroll = rememberScrollState()
+            val clampedZoomScale = zoomScale.coerceIn(0.5f, 3.0f)
+            val useHorizontalPan = zoomPercent > 105f
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
+                    .then(if (useHorizontalPan) Modifier.horizontalScroll(zoomedHorizontalScroll) else Modifier)
                     .padding(vertical = 10.dp, horizontal = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 val baseWidthDp = if (document.orientation == PageOrientation.LANDSCAPE) 680.dp else 540.dp
-                val scaledWidth = baseWidthDp * zoomScale.coerceIn(0.65f, 1.35f)
+                val scaledWidth = baseWidthDp * clampedZoomScale
                 val minPageHeight = (if (document.orientation == PageOrientation.LANDSCAPE) 460f else 680f) *
-                    zoomScale.coerceIn(0.65f, 1.35f)
+                    clampedZoomScale
 
                 if (!isReadingMode) {
                     // Regla horizontal graduada en centímetros
@@ -1465,8 +1551,7 @@ fun WriterEditorScreen(
                         totalCm = if (document.orientation == PageOrientation.LANDSCAPE) 29 else 21,
                         marginDp = document.pageMarginDp,
                         modifier = Modifier
-                            .widthIn(max = scaledWidth)
-                            .fillMaxWidth()
+                            .then(if (useHorizontalPan) Modifier.width(scaledWidth) else Modifier.widthIn(max = scaledWidth).fillMaxWidth())
                             .height(24.dp)
                     )
 
@@ -1480,12 +1565,11 @@ fun WriterEditorScreen(
                     shape = RoundedCornerShape(3.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
-                        .widthIn(max = scaledWidth)
-                        .fillMaxWidth()
+                        .then(if (useHorizontalPan) Modifier.width(scaledWidth) else Modifier.widthIn(max = scaledWidth).fillMaxWidth())
                         .heightIn(min = minPageHeight.dp)
                         .testTag("writer_page_surface")
                 ) {
-                    val effectiveMargin = (document.pageMarginDp * zoomScale.coerceIn(0.6f, 1.4f)).dp
+                    val effectiveMargin = (document.pageMarginDp * clampedZoomScale).dp
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1525,6 +1609,7 @@ fun WriterEditorScreen(
                                                 isDarkPaper = darkBackdrop,
                                                 showFormattingMarks = showFormattingMarks,
                                                 readOnly = isReadingMode,
+                                                forceCursorEndNonce = forceCursorEndNonce,
                                                 minHeightDp = if (segments.size == 1) (minPageHeight - 130f).coerceAtLeast(260f) else 48f,
                                                 onSelectionChanged = { startBlock, endBlock, selRange, fullTxt ->
                                                     activeStartBlockIdx = startBlock
@@ -1668,6 +1753,7 @@ fun WriterEditorScreen(
                                                     isDarkPaper = darkBackdrop,
                                                     showFormattingMarks = showFormattingMarks,
                                                     readOnly = isReadingMode,
+                                                    forceCursorEndNonce = forceCursorEndNonce,
                                                     minHeightDp = 300f,
                                                     onSelectionChanged = { s, e, selRange, fullTxt ->
                                                         activeStartBlockIdx = s
@@ -1951,14 +2037,36 @@ fun WriterEditorScreen(
                     }
                 )
             }
+            if (openMenuIndex != null) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onCloseMenu() }
+                )
+            }
+
+            ZoomPercentageIndicatorOverlay(
+                zoomPercent = zoomPercent,
+                visible = showZoomHud,
+                accentColor = WriterBlue,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+            )
         }
 
-        // 4. Barra de estado inferior con zoom (50% - 200%)
+        // 4. Barra de estado inferior con zoom (50% - 300%)
         OfficeStatusBarWithZoom(
             statusText = "Página 1 • ${document.wordCount()} palabras • ${document.charCount()} car. • ${document.pageSize.name} • .${entity.formatExtension.uppercase()}",
             accentColor = WriterBlue,
             zoomPercent = zoomPercent,
-            onZoomChange = { zoomPercent = it }
+            onZoomChange = {
+                showZoomHud = true
+                onZoomChange(it)
+            }
         )
     }
 
@@ -2216,21 +2324,19 @@ fun WriterEditorScreen(
             sourceText = extractPlainDocumentText(),
             accentColor = WriterBlue,
             canModifyDocument = true,
+            hasSelectionOrCursor = activeSelectionRange.length > 0 || activeRunText.isNotEmpty(),
             onDismiss = { showAiAssistantDialog = false },
             onAppendResult = { aiText ->
                 showAiAssistantDialog = false
-                insertBlockAfterCursor(
-                    WriterBlock.Paragraph(text = aiText),
-                    "Texto generado por IA"
-                )
+                appendAiTextAtDocumentEnd(aiText)
             },
             onReplaceResult = { aiText ->
                 showAiAssistantDialog = false
-                val newParas = aiText.split("\n").map { WriterBlock.Paragraph(text = it) }
-                commitDoc(
-                    document.copy(blocks = newParas.ifEmpty { listOf(WriterBlock.Paragraph(text = "")) }),
-                    "Texto reemplazado con IA"
-                )
+                replaceDocumentWithAiText(aiText)
+            },
+            onInsertAtSelection = { aiText ->
+                showAiAssistantDialog = false
+                insertTextAtCursor(aiText, "Texto generado por IA en selección")
             },
             onCopiedMessage = onMessage
         )
@@ -2391,6 +2497,7 @@ private fun ContinuousParagraphRunEditor(
     isDarkPaper: Boolean,
     showFormattingMarks: Boolean,
     readOnly: Boolean = false,
+    forceCursorEndNonce: Int = 0,
     minHeightDp: Float,
     onSelectionChanged: (startBlockIdx: Int, endBlockIdx: Int, selection: TextRange, fullText: String) -> Unit,
     onRunEdited: (List<WriterBlock.Paragraph>) -> Unit
@@ -2401,10 +2508,27 @@ private fun ContinuousParagraphRunEditor(
     var fieldValue by remember(run.startBlockIndex) {
         mutableStateOf(TextFieldValue(joinedText))
     }
+    var lastHandledCursorEndNonce by remember(run.startBlockIndex) {
+        mutableIntStateOf(forceCursorEndNonce)
+    }
 
-    // Sincronizar cuando el texto cambia externamente (Deshacer/Rehacer, Pegar, Símbolo, Ortografía)
-    LaunchedEffect(joinedText) {
-        if (fieldValue.text != joinedText) {
+    // Sincronizar cuando el texto cambia externamente y colocar cursor al final cuando Insertar al final / Sustituir lo pida
+    LaunchedEffect(joinedText, forceCursorEndNonce) {
+        val forceEnd = forceCursorEndNonce != lastHandledCursorEndNonce
+        if (forceEnd) {
+            lastHandledCursorEndNonce = forceCursorEndNonce
+            fieldValue = TextFieldValue(
+                text = joinedText,
+                selection = TextRange(joinedText.length)
+            )
+            val endLine = lineIndexAtOffset(joinedText, joinedText.length)
+            onSelectionChanged(
+                run.startBlockIndex + endLine,
+                run.startBlockIndex + endLine,
+                fieldValue.selection,
+                joinedText
+            )
+        } else if (fieldValue.text != joinedText) {
             val safeStart = fieldValue.selection.start.coerceIn(0, joinedText.length)
             val safeEnd = fieldValue.selection.end.coerceIn(0, joinedText.length)
             fieldValue = fieldValue.copy(
@@ -2427,7 +2551,7 @@ private fun ContinuousParagraphRunEditor(
     }
 
     val defaultInk = if (isDarkPaper) Color(0xFFE8ECF2) else Color(0xFF171C24)
-    val baseSp = (14f * zoomScale.coerceIn(0.65f, 1.55f)).sp
+    val baseSp = (14f * zoomScale.coerceIn(0.5f, 3.0f)).sp
 
     BasicTextField(
         value = fieldValue,

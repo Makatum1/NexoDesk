@@ -1,5 +1,7 @@
 package com.example
 
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -7,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
@@ -124,6 +127,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
     val allOfficeDocs by viewModel.allOfficeDocuments.collectAsStateWithLifecycle()
     val isSavingScanPdf by viewModel.isSavingScanPdf.collectAsStateWithLifecycle()
     val scanSaveProgressText by viewModel.scanSaveProgressText.collectAsStateWithLifecycle()
+    val editorZoomPercent by viewModel.editorZoomPercent.collectAsStateWithLifecycle()
+    val openRibbonMenuIndex by viewModel.openRibbonMenuIndex.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingPdfImportCallback by remember { mutableStateOf<((DocumentEntity) -> Unit)?>(null) }
@@ -146,12 +151,12 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
     }
 
     val createDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("*/*")
+        contract = DynamicMimeCreateDocumentContract()
     ) { uri ->
         if (uri != null) {
             viewModel.completeExportToUri(uri)
         } else {
-            viewModel.clearPendingExport()
+            viewModel.clearPendingExport(userCancelled = true)
         }
     }
 
@@ -173,8 +178,9 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
     LaunchedEffect(pendingExport) {
         pendingExport?.let { req ->
             val ext = if (req.asPdf) "pdf" else req.entity.formatExtension
+            val mimeType = if (req.asPdf) "application/pdf" else req.entity.format.mimeType
             val suggestedName = "${req.entity.title}.$ext"
-            createDocumentLauncher.launch(suggestedName)
+            createDocumentLauncher.launch(mimeType to suggestedName)
         }
     }
 
@@ -377,6 +383,11 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         canRedo = canRedo,
                         showFormattingMarks = browserState.settings.showFormattingMarks,
                         isDarkTheme = isDark,
+                        zoomPercent = editorZoomPercent,
+                        onZoomChange = viewModel::setEditorZoomPercent,
+                        openMenuIndex = openRibbonMenuIndex,
+                        onToggleMenu = viewModel::toggleRibbonMenu,
+                        onCloseMenu = viewModel::closeRibbonMenu,
                         onBack = viewModel::navigateToBrowser,
                         onSwitchModule = viewModel::switchToModule,
                         onTitleChange = viewModel::updateActiveTitle,
@@ -389,9 +400,6 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         onUndo = viewModel::undo,
                         onRedo = viewModel::redo,
                         onSave = { viewModel.saveActiveDocument() },
-                        onConvertFormat = { fmt ->
-                            viewModel.convertActiveOrSelectedDocument(screen.entity, fmt, openConverted = true)
-                        },
                         onExportFile = { viewModel.requestExport(screen.entity, asPdf = false) },
                         onExportPdf = { viewModel.requestExport(screen.entity, asPdf = true) },
                         onShare = {
@@ -436,6 +444,11 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         canUndo = canUndo,
                         canRedo = canRedo,
                         isDarkTheme = isDark,
+                        zoomPercent = editorZoomPercent,
+                        onZoomChange = viewModel::setEditorZoomPercent,
+                        openMenuIndex = openRibbonMenuIndex,
+                        onToggleMenu = viewModel::toggleRibbonMenu,
+                        onCloseMenu = viewModel::closeRibbonMenu,
                         onBack = viewModel::navigateToBrowser,
                         onSwitchModule = viewModel::switchToModule,
                         onTitleChange = viewModel::updateActiveTitle,
@@ -494,6 +507,11 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         canUndo = canUndo,
                         canRedo = canRedo,
                         isDarkTheme = isDark,
+                        zoomPercent = editorZoomPercent,
+                        onZoomChange = viewModel::setEditorZoomPercent,
+                        openMenuIndex = openRibbonMenuIndex,
+                        onToggleMenu = viewModel::toggleRibbonMenu,
+                        onCloseMenu = viewModel::closeRibbonMenu,
                         onBack = viewModel::navigateToBrowser,
                         onSwitchModule = viewModel::switchToModule,
                         onTitleChange = viewModel::updateActiveTitle,
@@ -506,9 +524,6 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         onUndo = viewModel::undo,
                         onRedo = viewModel::redo,
                         onSave = { viewModel.saveActiveDocument() },
-                        onConvertFormat = { fmt ->
-                            viewModel.convertActiveOrSelectedDocument(screen.entity, fmt, openConverted = true)
-                        },
                         onExportFile = { viewModel.requestExport(screen.entity, asPdf = false) },
                         onExportPdf = { viewModel.requestExport(screen.entity, asPdf = true) },
                         onShare = {
@@ -541,6 +556,11 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     savedSignatures = browserState.settings.savedSignatures,
                     startInAnnotateMode = screen.startInAnnotateMode,
                     isDarkTheme = isDark,
+                    zoomPercent = editorZoomPercent,
+                    onZoomChange = viewModel::setEditorZoomPercent,
+                    openMenuIndex = openRibbonMenuIndex,
+                    onToggleMenu = viewModel::toggleRibbonMenu,
+                    onCloseMenu = viewModel::closeRibbonMenu,
                     conversionState = pdfConversionState,
                     onBack = viewModel::navigateToBrowser,
                     onSwitchModule = viewModel::switchToModule,
@@ -723,5 +743,19 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                 .padding(bottom = 16.dp)
         )
     }
+    }
+}
+
+private class DynamicMimeCreateDocumentContract : ActivityResultContract<Pair<String, String>, Uri?>() {
+    override fun createIntent(context: Context, input: Pair<String, String>): Intent {
+        val (mimeType, suggestedName) = input
+        return Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(mimeType)
+            .putExtra(Intent.EXTRA_TITLE, suggestedName)
+    }
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Uri? {
+        return if (resultCode == Activity.RESULT_OK) intent?.data else null
     }
 }

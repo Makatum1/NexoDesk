@@ -12,6 +12,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,7 +74,7 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.AlertDialog
@@ -86,11 +88,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -130,11 +133,14 @@ import com.example.ui.components.RibbonActionButton
 import com.example.ui.components.RibbonGroup
 import com.example.ui.components.RibbonPillButton
 import com.example.ui.components.SidebarSectionHeader
+import com.example.ui.components.ZoomPercentageIndicatorOverlay
+import com.example.ui.components.detectTwoFingerPinchZoom
 import com.example.ui.components.parseHexColor
 import com.example.ui.theme.CanvasBackdropDark
 import com.example.ui.theme.CanvasBackdropLight
 import com.example.ui.theme.ImpressAmber
 import com.example.ui.theme.officeFontFamilyByName
+import kotlinx.coroutines.delay
 import java.util.UUID
 
 private val IMPRESS_TABS = listOf("Archivo", "Inicio", "Insertar", "Diapositiva")
@@ -151,6 +157,11 @@ fun ImpressEditorScreen(
     canUndo: Boolean,
     canRedo: Boolean,
     isDarkTheme: Boolean,
+    zoomPercent: Float = 100f,
+    onZoomChange: (Float) -> Unit = {},
+    openMenuIndex: Int? = null,
+    onToggleMenu: (Int) -> Unit = {},
+    onCloseMenu: () -> Unit = {},
     onBack: () -> Unit,
     onSwitchModule: (OfficeModule) -> Unit,
     onTitleChange: (String) -> Unit,
@@ -161,17 +172,26 @@ fun ImpressEditorScreen(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onSave: () -> Unit,
-    onConvertFormat: (DocumentFormat) -> Unit,
     onExportFile: () -> Unit,
     onExportPdf: () -> Unit,
     onShare: () -> Unit,
     onMessage: (String) -> Unit = {}
 ) {
-    var selectedTab by remember { mutableIntStateOf(1) } // Inicio
     var sidebarOpen by remember { mutableStateOf(false) }
     var notesExpanded by remember { mutableStateOf(true) }
-    var zoomPercent by remember { mutableFloatStateOf(100f) }
     var isSlideshowActive by remember { mutableStateOf(false) }
+    var isPinchingZoom by remember { mutableStateOf(false) }
+    var showZoomHud by remember { mutableStateOf(false) }
+    val latestZoom by rememberUpdatedState(zoomPercent)
+
+    LaunchedEffect(zoomPercent, isPinchingZoom) {
+        if (isPinchingZoom) {
+            showZoomHud = true
+        } else if (showZoomHud) {
+            delay(1200)
+            showZoomHud = false
+        }
+    }
 
     var activeSlideIdx by remember(presentation.slides.size) {
         mutableIntStateOf(0.coerceAtMost((presentation.slides.size - 1).coerceAtLeast(0)))
@@ -193,7 +213,11 @@ fun ImpressEditorScreen(
     var showAiSlidesDialog by remember { mutableStateOf(false) }
 
     BackHandler {
-        if (isSlideshowActive) isSlideshowActive = false else onBack()
+        when {
+            isSlideshowActive -> isSlideshowActive = false
+            openMenuIndex != null -> onCloseMenu()
+            else -> onBack()
+        }
     }
 
     fun updateActiveSlide(transform: (SlideItem) -> SlideItem) {
@@ -336,31 +360,38 @@ fun ImpressEditorScreen(
         // 2. Barra Notebookbar (Ribbon) de Impress
         NotebookbarRibbon(
             tabs = IMPRESS_TABS,
-            selectedTabIndex = selectedTab,
+            selectedTabIndex = openMenuIndex,
             accentColor = ImpressAmber,
-            onSelectTab = { selectedTab = it }
+            onSelectTab = onToggleMenu
         ) {
-            when (selectedTab) {
-                0 -> { // ARCHIVO
+            when (openMenuIndex) {
+                0 -> { // ARCHIVO (4 botones en Presentación + 2 en Proyectar y Exportar)
                     RibbonGroup("Presentación") {
                         RibbonActionButton(
                             icon = Icons.Filled.NoteAdd,
                             label = "Nuevo",
                             accentColor = ImpressAmber,
-                            onClick = { onNewDocument(OfficeModule.IMPRESS) }
+                            onClick = { onCloseMenu(); onNewDocument(OfficeModule.IMPRESS) }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.FolderOpen,
                             label = "Abrir",
                             accentColor = ImpressAmber,
-                            onClick = onOpenFromDevice
+                            onClick = { onCloseMenu(); onOpenFromDevice() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Save,
                             label = "Guardar",
                             accentColor = ImpressAmber,
                             active = hasUnsavedChanges,
-                            onClick = onSave
+                            onClick = { onCloseMenu(); onSave() }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.SaveAlt,
+                            label = "Guardar como",
+                            accentColor = ImpressAmber,
+                            testTag = "impress_ribbon_save_as",
+                            onClick = { onCloseMenu(); onExportFile() }
                         )
                     }
                     RibbonGroup("Proyectar y Exportar", showEndDivider = false) {
@@ -370,19 +401,13 @@ fun ImpressEditorScreen(
                             accentColor = ImpressAmber,
                             active = true,
                             testTag = "impress_start_slideshow_btn",
-                            onClick = { isSlideshowActive = true }
+                            onClick = { onCloseMenu(); isSlideshowActive = true }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.PictureAsPdf,
                             label = "PDF",
                             accentColor = ImpressAmber,
-                            onClick = onExportPdf
-                        )
-                        RibbonActionButton(
-                            icon = Icons.Filled.SwapHoriz,
-                            label = "A .${entity.format.counterpartFormat().extension.uppercase()}",
-                            accentColor = ImpressAmber,
-                            onClick = { onConvertFormat(entity.format.counterpartFormat()) }
+                            onClick = { onCloseMenu(); onExportPdf() }
                         )
                     }
                 }
@@ -394,20 +419,20 @@ fun ImpressEditorScreen(
                             label = "Nueva",
                             accentColor = ImpressAmber,
                             testTag = "impress_new_slide_btn",
-                            onClick = { addSlide() }
+                            onClick = { addSlide(); onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Dashboard,
                             label = "Diseño",
                             accentColor = ImpressAmber,
-                            onClick = { showLayoutDialog = true }
+                            onClick = { showLayoutDialog = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.AutoAwesome,
                             label = "IA Slides",
                             accentColor = ImpressAmber,
                             testTag = "impress_ai_slides_btn",
-                            onClick = { showAiSlidesDialog = true }
+                            onClick = { showAiSlidesDialog = true; onCloseMenu() }
                         )
                     }
 
@@ -425,6 +450,7 @@ fun ImpressEditorScreen(
                                         onClick = {
                                             showFontDropdown = false
                                             updateActiveElement { it.copy(fontFamilyName = font) }
+                                            onCloseMenu()
                                         }
                                     )
                                 }
@@ -434,34 +460,34 @@ fun ImpressEditorScreen(
                             icon = Icons.Filled.Remove,
                             contentDescription = "Reducir texto",
                             accentColor = ImpressAmber,
-                            onClick = { updateActiveElement { it.copy(fontSizeSp = (it.fontSizeSp - 2f).coerceAtLeast(10f)) } }
+                            onClick = { updateActiveElement { it.copy(fontSizeSp = (it.fontSizeSp - 2f).coerceAtLeast(10f)) }; onCloseMenu() }
                         )
                         OfficeToolbarButton(
                             icon = Icons.Filled.Add,
                             contentDescription = "Aumentar texto",
                             accentColor = ImpressAmber,
-                            onClick = { updateActiveElement { it.copy(fontSizeSp = (it.fontSizeSp + 2f).coerceAtMost(36f)) } }
+                            onClick = { updateActiveElement { it.copy(fontSizeSp = (it.fontSizeSp + 2f).coerceAtMost(36f)) }; onCloseMenu() }
                         )
                         OfficeToolbarButton(
                             icon = Icons.Filled.FormatBold,
                             contentDescription = "Negrita",
                             accentColor = ImpressAmber,
                             active = activeElement?.bold == true,
-                            onClick = { updateActiveElement { it.copy(bold = !it.bold) } }
+                            onClick = { updateActiveElement { it.copy(bold = !it.bold) }; onCloseMenu() }
                         )
                         OfficeToolbarButton(
                             icon = Icons.Filled.FormatItalic,
                             contentDescription = "Cursiva",
                             accentColor = ImpressAmber,
                             active = activeElement?.italic == true,
-                            onClick = { updateActiveElement { it.copy(italic = !it.italic) } }
+                            onClick = { updateActiveElement { it.copy(italic = !it.italic) }; onCloseMenu() }
                         )
                         OfficeToolbarButton(
                             icon = Icons.Filled.FormatUnderlined,
                             contentDescription = "Subrayado",
                             accentColor = ImpressAmber,
                             active = activeElement?.underline == true,
-                            onClick = { updateActiveElement { it.copy(underline = !it.underline) } }
+                            onClick = { updateActiveElement { it.copy(underline = !it.underline) }; onCloseMenu() }
                         )
                         Box {
                             OfficeColorToolbarButton(
@@ -487,6 +513,7 @@ fun ImpressEditorScreen(
                                                 .clickable {
                                                     showTextColorDropdown = false
                                                     updateActiveElement { it.copy(textColorHex = hex) }
+                                                    onCloseMenu()
                                                 }
                                         )
                                     }
@@ -504,6 +531,7 @@ fun ImpressEditorScreen(
                                         kind = if (it.kind == SlideElementKind.BULLETS) SlideElementKind.BODY else SlideElementKind.BULLETS
                                     )
                                 }
+                                onCloseMenu()
                             }
                         )
                         OfficeToolbarButton(
@@ -511,21 +539,21 @@ fun ImpressEditorScreen(
                             contentDescription = "Izquierda",
                             accentColor = ImpressAmber,
                             active = activeElement?.align == TextAlignOption.LEFT,
-                            onClick = { updateActiveElement { it.copy(align = TextAlignOption.LEFT) } }
+                            onClick = { updateActiveElement { it.copy(align = TextAlignOption.LEFT) }; onCloseMenu() }
                         )
                         OfficeToolbarButton(
                             icon = Icons.Filled.FormatAlignCenter,
                             contentDescription = "Centrar",
                             accentColor = ImpressAmber,
                             active = activeElement?.align == TextAlignOption.CENTER,
-                            onClick = { updateActiveElement { it.copy(align = TextAlignOption.CENTER) } }
+                            onClick = { updateActiveElement { it.copy(align = TextAlignOption.CENTER) }; onCloseMenu() }
                         )
                         OfficeToolbarButton(
                             icon = Icons.AutoMirrored.Filled.FormatAlignRight,
                             contentDescription = "Derecha",
                             accentColor = ImpressAmber,
                             active = activeElement?.align == TextAlignOption.RIGHT,
-                            onClick = { updateActiveElement { it.copy(align = TextAlignOption.RIGHT) } }
+                            onClick = { updateActiveElement { it.copy(align = TextAlignOption.RIGHT) }; onCloseMenu() }
                         )
                     }
 
@@ -543,6 +571,7 @@ fun ImpressEditorScreen(
                                         align = TextAlignOption.CENTER
                                     )
                                 )
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -558,6 +587,7 @@ fun ImpressEditorScreen(
                                         align = TextAlignOption.CENTER
                                     )
                                 )
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -572,6 +602,7 @@ fun ImpressEditorScreen(
                                         bold = true
                                     )
                                 )
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -580,6 +611,7 @@ fun ImpressEditorScreen(
                             accentColor = ImpressAmber,
                             onClick = {
                                 addElement(SlideElement(kind = SlideElementKind.BODY, text = "Nuevo cuadro de texto"))
+                                onCloseMenu()
                             }
                         )
                     }
@@ -589,13 +621,13 @@ fun ImpressEditorScreen(
                             icon = Icons.Filled.FlipToFront,
                             label = "Al frente",
                             accentColor = ImpressAmber,
-                            onClick = { reorderElementZ(bringToFront = true) }
+                            onClick = { reorderElementZ(bringToFront = true); onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.FlipToBack,
                             label = "Atrás",
                             accentColor = ImpressAmber,
-                            onClick = { reorderElementZ(bringToFront = false) }
+                            onClick = { reorderElementZ(bringToFront = false); onCloseMenu() }
                         )
                     }
                 }
@@ -614,6 +646,7 @@ fun ImpressEditorScreen(
                                         align = TextAlignOption.CENTER
                                     )
                                 )
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -622,6 +655,7 @@ fun ImpressEditorScreen(
                             accentColor = ImpressAmber,
                             onClick = {
                                 addElement(SlideElement(kind = SlideElementKind.BODY, text = "Texto editable"))
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -635,6 +669,7 @@ fun ImpressEditorScreen(
                                         text = "Concepto | T1 | T2\nIngresos | 120k | 145k\nMargen | 24% | 28%"
                                     )
                                 )
+                                onCloseMenu()
                             }
                         )
                     }
@@ -652,6 +687,7 @@ fun ImpressEditorScreen(
                                         align = TextAlignOption.CENTER
                                     )
                                 )
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -666,6 +702,7 @@ fun ImpressEditorScreen(
                                         align = TextAlignOption.CENTER
                                     )
                                 )
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -678,13 +715,14 @@ fun ImpressEditorScreen(
                                     val prefix = if (s.speakerNotes.isBlank()) "" else "${s.speakerNotes}\n"
                                     s.copy(speakerNotes = "${prefix}Comentario: Revisar datos antes de presentar.")
                                 }
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.AutoAwesome,
                             label = "IA Slides",
                             accentColor = ImpressAmber,
-                            onClick = { showAiSlidesDialog = true }
+                            onClick = { showAiSlidesDialog = true; onCloseMenu() }
                         )
                     }
                 }
@@ -695,13 +733,13 @@ fun ImpressEditorScreen(
                             icon = Icons.Filled.Palette,
                             label = "Temas",
                             accentColor = ImpressAmber,
-                            onClick = { showThemeDialog = true }
+                            onClick = { showThemeDialog = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Dashboard,
                             label = "Diseño",
                             accentColor = ImpressAmber,
-                            onClick = { showLayoutDialog = true }
+                            onClick = { showLayoutDialog = true; onCloseMenu() }
                         )
                     }
                     RibbonGroup("Transición") {
@@ -710,7 +748,7 @@ fun ImpressEditorScreen(
                                 label = tr.spanishLabel,
                                 accentColor = ImpressAmber,
                                 active = activeSlide.transition == tr,
-                                onClick = { updateActiveSlide { it.copy(transition = tr) } }
+                                onClick = { updateActiveSlide { it.copy(transition = tr) }; onCloseMenu() }
                             )
                         }
                     }
@@ -719,20 +757,20 @@ fun ImpressEditorScreen(
                             icon = Icons.Filled.ContentCopy,
                             label = "Duplicar",
                             accentColor = ImpressAmber,
-                            onClick = { duplicateCurrentSlide() }
+                            onClick = { duplicateCurrentSlide(); onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.DeleteOutline,
                             label = "Eliminar",
                             accentColor = ImpressAmber,
                             enabled = presentation.slides.size > 1,
-                            onClick = { deleteCurrentSlide() }
+                            onClick = { deleteCurrentSlide(); onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.PlayArrow,
                             label = "Proyectar",
                             accentColor = ImpressAmber,
-                            onClick = { isSlideshowActive = true }
+                            onClick = { onCloseMenu(); isSlideshowActive = true }
                         )
                     }
                 }
@@ -852,16 +890,26 @@ fun ImpressEditorScreen(
 
                 // Centro: Lienzo 16:9 + Panel inferior de Notas del orador
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    // Área central del lienzo 16:9
+                    // Área central del lienzo 16:9 con pinch-to-zoom de 2 dedos
+                    val useHorizontalPan = zoomPercent > 105f
+                    val stageHorizontalScroll = rememberScrollState()
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
+                            .detectTwoFingerPinchZoom(
+                                currentZoomProvider = { latestZoom },
+                                minZoom = 50f,
+                                maxZoom = 300f,
+                                onZoomChange = onZoomChange,
+                                onPinchActiveChange = { isPinchingZoom = it }
+                            )
                             .verticalScroll(rememberScrollState())
+                            .then(if (useHorizontalPan) Modifier.horizontalScroll(stageHorizontalScroll) else Modifier)
                             .padding(12.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        val canvasMaxW = (520f * zoomScale.coerceIn(0.65f, 1.35f)).dp
+                        val canvasMaxW = (520f * zoomScale.coerceIn(0.5f, 3.0f)).dp
                         SlideStageCanvas(
                             slide = activeSlide,
                             theme = presentation.theme,
@@ -881,8 +929,7 @@ fun ImpressEditorScreen(
                                 }
                             },
                             modifier = Modifier
-                                .widthIn(max = canvasMaxW)
-                                .fillMaxWidth()
+                                .then(if (useHorizontalPan) Modifier.width(canvasMaxW) else Modifier.widthIn(max = canvasMaxW).fillMaxWidth())
                                 .aspectRatio(16f / 9f)
                                 .testTag("impress_slide_canvas")
                         )
@@ -1053,14 +1100,37 @@ fun ImpressEditorScreen(
                     }
                 )
             }
+
+            if (openMenuIndex != null) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onCloseMenu() }
+                )
+            }
+
+            ZoomPercentageIndicatorOverlay(
+                zoomPercent = zoomPercent,
+                visible = showZoomHud,
+                accentColor = ImpressAmber,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+            )
         }
 
-        // 4. Barra de estado inferior con zoom (50% - 200%)
+        // 4. Barra de estado inferior con zoom (50% - 300%)
         OfficeStatusBarWithZoom(
             statusText = "Diapositiva ${safeSlideIdx + 1} de ${presentation.slides.size} • ${presentation.theme.spanishName} • Transición: ${activeSlide.transition.spanishLabel}",
             accentColor = ImpressAmber,
             zoomPercent = zoomPercent,
-            onZoomChange = { zoomPercent = it }
+            onZoomChange = {
+                showZoomHud = true
+                onZoomChange(it)
+            }
         )
     }
 
@@ -1218,7 +1288,7 @@ private fun SlideStageCanvas(
                         TextAlignOption.RIGHT -> TextAlign.End
                         TextAlignOption.JUSTIFY -> TextAlign.Justify
                     }
-                    val fontSize = (element.fontSizeSp * zoomScale.coerceIn(0.65f, 1.35f)).sp
+                    val fontSize = (element.fontSizeSp * zoomScale.coerceIn(0.5f, 3.0f)).sp
 
                     val elementShape = when (element.kind) {
                         SlideElementKind.SHAPE_CIRCLE -> CircleShape

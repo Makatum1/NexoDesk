@@ -13,9 +13,14 @@ import android.speech.tts.UtteranceProgressListener
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +56,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +65,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.R
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import com.example.ui.theme.NexoOrange
 import java.util.Locale
 
@@ -372,6 +381,82 @@ fun AppLockScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Detector de gesto pinch-to-zoom con DOS dedos únicamente.
+ * Con un solo dedo deja pasar íntegros el scroll, la selección de texto y la posición del cursor.
+ */
+fun Modifier.detectTwoFingerPinchZoom(
+    currentZoomProvider: () -> Float,
+    minZoom: Float = 50f,
+    maxZoom: Float = 300f,
+    onZoomChange: (Float) -> Unit,
+    onPinchActiveChange: (Boolean) -> Unit = {}
+): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        var pinching = false
+        while (true) {
+            val event = awaitPointerEvent()
+            val pressedCount = event.changes.count { it.pressed }
+            if (pressedCount == 0) {
+                if (pinching) {
+                    pinching = false
+                    onPinchActiveChange(false)
+                }
+                break
+            }
+            if (pressedCount >= 2) {
+                if (!pinching) {
+                    pinching = true
+                    onPinchActiveChange(true)
+                }
+                val factor = event.calculateZoom()
+                if (abs(factor - 1f) > 0.002f) {
+                    val updated = (currentZoomProvider() * factor).coerceIn(minZoom, maxZoom)
+                    onZoomChange(updated)
+                    event.changes.forEach { change ->
+                        if (change.positionChanged()) {
+                            change.consume()
+                        }
+                    }
+                }
+            } else if (pinching) {
+                pinching = false
+                onPinchActiveChange(false)
+            }
+        }
+    }
+}
+
+@Composable
+fun ZoomPercentageIndicatorOverlay(
+    zoomPercent: Float,
+    visible: Boolean,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = modifier
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f),
+            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.5f)),
+            shadowElevation = 4.dp
+        ) {
+            Text(
+                text = "${zoomPercent.roundToInt()}%",
+                color = accentColor,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+            )
         }
     }
 }

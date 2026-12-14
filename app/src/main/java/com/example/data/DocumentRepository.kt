@@ -411,7 +411,60 @@ class DocumentRepository(
         } ?: throw IllegalStateException("No se pudo abrir el destino para guardar.")
     }
 
-    suspend fun exportPdfFile(entity: DocumentEntity): File = withContext(Dispatchers.IO) {
+    suspend fun exportWriterToUri(
+        format: DocumentFormat,
+        document: WriterDocument,
+        targetUri: Uri
+    ) = withContext(Dispatchers.IO) {
+        val temp = File.createTempFile("nexodesk_copy_", ".${format.extension}", context.cacheDir)
+        try {
+            WriterCodec.write(document.copy(format = format), temp)
+            context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                temp.inputStream().use { inp -> inp.copyTo(out) }
+            } ?: throw IllegalStateException("No se pudo abrir el destino para guardar.")
+        } finally {
+            runCatching { temp.delete() }
+        }
+    }
+
+    suspend fun exportCalcToUri(
+        format: DocumentFormat,
+        workbook: CalcWorkbook,
+        targetUri: Uri
+    ) = withContext(Dispatchers.IO) {
+        val temp = File.createTempFile("nexodesk_copy_", ".${format.extension}", context.cacheDir)
+        try {
+            CalcCodec.write(workbook.copy(format = format), temp)
+            context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                temp.inputStream().use { inp -> inp.copyTo(out) }
+            } ?: throw IllegalStateException("No se pudo abrir el destino para guardar.")
+        } finally {
+            runCatching { temp.delete() }
+        }
+    }
+
+    suspend fun exportImpressToUri(
+        format: DocumentFormat,
+        presentation: ImpressPresentation,
+        targetUri: Uri
+    ) = withContext(Dispatchers.IO) {
+        val temp = File.createTempFile("nexodesk_copy_", ".${format.extension}", context.cacheDir)
+        try {
+            ImpressCodec.write(presentation.copy(format = format), temp)
+            context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                temp.inputStream().use { inp -> inp.copyTo(out) }
+            } ?: throw IllegalStateException("No se pudo abrir el destino para guardar.")
+        } finally {
+            runCatching { temp.delete() }
+        }
+    }
+
+    suspend fun exportPdfFile(
+        entity: DocumentEntity,
+        writerSnapshot: WriterDocument? = null,
+        calcSnapshot: CalcWorkbook? = null,
+        impressSnapshot: ImpressPresentation? = null
+    ): File = withContext(Dispatchers.IO) {
         val pdfFile = File(exportsDir, "${sanitizeFileName(entity.title)}.pdf")
         if (entity.format == DocumentFormat.PDF) {
             val src = File(entity.filePath)
@@ -420,15 +473,21 @@ class DocumentRepository(
             return@withContext pdfFile
         }
         when (entity.module) {
-            OfficeModule.WRITER -> PdfExporter.exportWriterToPdf(loadWriterDocument(entity), pdfFile)
-            OfficeModule.CALC -> PdfExporter.exportCalcToPdf(loadCalcWorkbook(entity), pdfFile)
-            OfficeModule.IMPRESS -> PdfExporter.exportImpressToPdf(loadImpressPresentation(entity), pdfFile)
+            OfficeModule.WRITER -> PdfExporter.exportWriterToPdf(writerSnapshot ?: loadWriterDocument(entity), pdfFile)
+            OfficeModule.CALC -> PdfExporter.exportCalcToPdf(calcSnapshot ?: loadCalcWorkbook(entity), pdfFile)
+            OfficeModule.IMPRESS -> PdfExporter.exportImpressToPdf(impressSnapshot ?: loadImpressPresentation(entity), pdfFile)
         }
         pdfFile
     }
 
-    suspend fun exportPdfToUri(entity: DocumentEntity, targetUri: Uri) = withContext(Dispatchers.IO) {
-        val pdfFile = exportPdfFile(entity)
+    suspend fun exportPdfToUri(
+        entity: DocumentEntity,
+        targetUri: Uri,
+        writerSnapshot: WriterDocument? = null,
+        calcSnapshot: CalcWorkbook? = null,
+        impressSnapshot: ImpressPresentation? = null
+    ) = withContext(Dispatchers.IO) {
+        val pdfFile = exportPdfFile(entity, writerSnapshot, calcSnapshot, impressSnapshot)
         context.contentResolver.openOutputStream(targetUri)?.use { out ->
             pdfFile.inputStream().use { inp -> inp.copyTo(out) }
         } ?: throw IllegalStateException("No se pudo escribir el PDF.")

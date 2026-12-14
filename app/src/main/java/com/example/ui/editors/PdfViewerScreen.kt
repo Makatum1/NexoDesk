@@ -12,9 +12,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -112,6 +114,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -160,6 +163,8 @@ import com.example.ui.components.RenameDocumentDialog
 import com.example.ui.components.RibbonActionButton
 import com.example.ui.components.RibbonGroup
 import com.example.ui.components.TextAiAssistantDialog
+import com.example.ui.components.ZoomPercentageIndicatorOverlay
+import com.example.ui.components.detectTwoFingerPinchZoom
 import com.example.ui.components.rememberNexoDeskTtsController
 import com.example.ui.pdf.AcroFormFillDialog
 import com.example.ui.pdf.AddPdfTextOrStampDialog
@@ -183,6 +188,7 @@ import com.example.ui.theme.PdfRed
 import com.example.ui.theme.WriterBlue
 import com.example.viewmodel.PdfConversionUiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -238,6 +244,11 @@ fun PdfViewerScreen(
     savedSignatures: List<SavedSignature> = emptyList(),
     startInAnnotateMode: Boolean = false,
     isDarkTheme: Boolean,
+    zoomPercent: Float = 100f,
+    onZoomChange: (Float) -> Unit = {},
+    openMenuIndex: Int? = null,
+    onToggleMenu: (Int) -> Unit = {},
+    onCloseMenu: () -> Unit = {},
     conversionState: PdfConversionUiState,
     onBack: () -> Unit,
     onSwitchModule: (OfficeModule) -> Unit,
@@ -279,19 +290,29 @@ fun PdfViewerScreen(
     onSaveAs: () -> Unit,
     onShare: () -> Unit
 ) {
-    BackHandler { onBack() }
+    BackHandler {
+        if (openMenuIndex != null) onCloseMenu() else onBack()
+    }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val renderMutex = remember { Mutex() }
     val ttsController = rememberNexoDeskTtsController()
 
-    var selectedRibbonTab by remember(entity.id, startInAnnotateMode) {
-        mutableIntStateOf(if (startInAnnotateMode) 3 else 0)
-    }
     var orientation by remember { mutableStateOf(PdfViewOrientation.VERTICAL) }
-    var zoomPercent by remember { mutableFloatStateOf(100f) }
     var nightReadingMode by remember { mutableStateOf(false) }
+    var isPinchingZoom by remember { mutableStateOf(false) }
+    var showZoomHud by remember { mutableStateOf(false) }
+    val latestZoom by rememberUpdatedState(zoomPercent)
+
+    LaunchedEffect(zoomPercent, isPinchingZoom) {
+        if (isPinchingZoom) {
+            showZoomHud = true
+        } else if (showZoomHud) {
+            delay(1200)
+            showZoomHud = false
+        }
+    }
 
     var showViewMenu by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -565,11 +586,16 @@ fun PdfViewerScreen(
                         icon = Icons.Filled.Draw,
                         contentDescription = "Firmar y anotar",
                         accentColor = PdfRed,
-                        active = selectedRibbonTab == 3 && activeTool != PdfAnnotationTool.NONE,
+                        active = openMenuIndex == 3 && activeTool != PdfAnnotationTool.NONE,
                         testTag = "pdf_quick_annotate_btn",
                         onClick = {
-                            selectedRibbonTab = 3
-                            activeTool = if (activeTool == PdfAnnotationTool.NONE) PdfAnnotationTool.PEN else PdfAnnotationTool.NONE
+                            if (activeTool == PdfAnnotationTool.NONE) {
+                                activeTool = PdfAnnotationTool.PEN
+                                onToggleMenu(3)
+                            } else {
+                                activeTool = PdfAnnotationTool.NONE
+                                onCloseMenu()
+                            }
                         }
                     )
 
@@ -579,7 +605,7 @@ fun PdfViewerScreen(
                         accentColor = PdfRed,
                         active = showSearchBar,
                         testTag = "pdf_search_toggle_btn",
-                        onClick = { showSearchBar = !showSearchBar }
+                        onClick = { onCloseMenu(); showSearchBar = !showSearchBar }
                     )
 
                     // Menú rápido "Ver" (Vertical / Horizontal)
@@ -590,7 +616,11 @@ fun PdfViewerScreen(
                             accentColor = PdfRed,
                             active = showViewMenu,
                             testTag = "pdf_view_menu_btn",
-                            onClick = { showViewMenu = true }
+                            onClick = {
+                                onCloseMenu()
+                                showOverflowMenu = false
+                                showViewMenu = true
+                            }
                         )
                         DropdownMenu(
                             expanded = showViewMenu,
@@ -668,7 +698,11 @@ fun PdfViewerScreen(
                     // Menú de tres puntos con Exportar a DOCX, Guardar como, Compartir, Renombrar
                     Box {
                         IconButton(
-                            onClick = { showOverflowMenu = true },
+                            onClick = {
+                                onCloseMenu()
+                                showViewMenu = false
+                                showOverflowMenu = true
+                            },
                             modifier = Modifier
                                 .size(38.dp)
                                 .testTag("pdf_overflow_menu_btn")
@@ -842,14 +876,18 @@ fun PdfViewerScreen(
             }
         }
 
-        // 2. Cinta Notebookbar de PDF (Archivo / Ver / Organizar / Anotar)
+        // 2. Cinta Notebookbar de PDF (cerrada por defecto hasta que se pulsa un menú)
         NotebookbarRibbon(
             tabs = PDF_RIBBON_TABS,
-            selectedTabIndex = selectedRibbonTab,
+            selectedTabIndex = openMenuIndex,
             accentColor = PdfRed,
-            onSelectTab = { selectedRibbonTab = it }
+            onSelectTab = { idx ->
+                showViewMenu = false
+                showOverflowMenu = false
+                onToggleMenu(idx)
+            }
         ) {
-            when (selectedRibbonTab) {
+            when (openMenuIndex) {
                 0 -> { // ARCHIVO
                     RibbonGroup("Conversión") {
                         RibbonActionButton(
@@ -858,25 +896,26 @@ fun PdfViewerScreen(
                             accentColor = WriterBlue,
                             active = true,
                             testTag = "pdf_export_docx_btn",
-                            onClick = onExportToDocx
+                            onClick = { onCloseMenu(); onExportToDocx() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Image,
                             label = "A imágenes",
                             accentColor = PdfRed,
-                            onClick = { showExportImagesDialog = true }
+                            onClick = { showExportImagesDialog = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.DocumentScanner,
                             label = "OCR PDF",
                             accentColor = PdfRed,
-                            onClick = { showSearchableOcrDialog = true }
+                            onClick = { showSearchableOcrDialog = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.ContentCopy,
                             label = "Copiar OCR",
                             accentColor = PdfRed,
                             onClick = {
+                                onCloseMenu()
                                 loadFullTextForPdfTool { txt -> ocrExtractedText = txt }
                             }
                         )
@@ -886,19 +925,19 @@ fun PdfViewerScreen(
                             icon = Icons.Filled.Compress,
                             label = "Comprimir",
                             accentColor = PdfRed,
-                            onClick = { showCompressDialog = true }
+                            onClick = { showCompressDialog = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Lock,
                             label = "Proteger",
                             accentColor = PdfRed,
-                            onClick = { showProtectDialog = true }
+                            onClick = { showProtectDialog = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.LockOpen,
                             label = "Desbloquear",
                             accentColor = PdfRed,
-                            onClick = { showUnlockDialog = true }
+                            onClick = { showUnlockDialog = true; onCloseMenu() }
                         )
                     }
                     RibbonGroup("Archivo", showEndDivider = false) {
@@ -906,27 +945,27 @@ fun PdfViewerScreen(
                             icon = Icons.Filled.FolderOpen,
                             label = "Abrir",
                             accentColor = PdfRed,
-                            onClick = onOpenFromDevice
+                            onClick = { onCloseMenu(); onOpenFromDevice() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.SaveAlt,
                             label = "Guardar como",
                             accentColor = PdfRed,
                             testTag = "pdf_save_as_btn",
-                            onClick = onSaveAs
+                            onClick = { onCloseMenu(); onSaveAs() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Share,
                             label = "Compartir",
                             accentColor = PdfRed,
                             testTag = "pdf_share_btn",
-                            onClick = onShare
+                            onClick = { onCloseMenu(); onShare() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.DriveFileRenameOutline,
                             label = "Renombrar",
                             accentColor = PdfRed,
-                            onClick = { showRenameDialog = true }
+                            onClick = { showRenameDialog = true; onCloseMenu() }
                         )
                     }
                 }
@@ -939,7 +978,7 @@ fun PdfViewerScreen(
                             accentColor = PdfRed,
                             active = orientation == PdfViewOrientation.VERTICAL,
                             testTag = "pdf_orientation_vertical_btn",
-                            onClick = { orientation = PdfViewOrientation.VERTICAL }
+                            onClick = { orientation = PdfViewOrientation.VERTICAL; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.StayCurrentLandscape,
@@ -947,7 +986,7 @@ fun PdfViewerScreen(
                             accentColor = PdfRed,
                             active = orientation == PdfViewOrientation.HORIZONTAL,
                             testTag = "pdf_orientation_horizontal_btn",
-                            onClick = { orientation = PdfViewOrientation.HORIZONTAL }
+                            onClick = { orientation = PdfViewOrientation.HORIZONTAL; onCloseMenu() }
                         )
                     }
                     RibbonGroup("Búsqueda y Lectura") {
@@ -956,7 +995,7 @@ fun PdfViewerScreen(
                             label = "Buscar",
                             accentColor = PdfRed,
                             active = showSearchBar,
-                            onClick = { showSearchBar = !showSearchBar }
+                            onClick = { showSearchBar = !showSearchBar; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.NightlightRound,
@@ -964,13 +1003,13 @@ fun PdfViewerScreen(
                             accentColor = PdfRed,
                             active = nightReadingMode,
                             testTag = "pdf_night_mode_btn",
-                            onClick = { nightReadingMode = !nightReadingMode }
+                            onClick = { nightReadingMode = !nightReadingMode; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Refresh,
                             label = "Zoom 100%",
                             accentColor = PdfRed,
-                            onClick = { zoomPercent = 100f }
+                            onClick = { onZoomChange(100f); onCloseMenu() }
                         )
                     }
                     RibbonGroup("Voz e IA", showEndDivider = false) {
@@ -980,6 +1019,7 @@ fun PdfViewerScreen(
                             accentColor = PdfRed,
                             active = ttsController.isSpeaking,
                             onClick = {
+                                onCloseMenu()
                                 if (ttsController.isSpeaking) {
                                     ttsController.stop()
                                 } else {
@@ -994,6 +1034,7 @@ fun PdfViewerScreen(
                             label = "Asistente IA",
                             accentColor = WriterBlue,
                             onClick = {
+                                onCloseMenu()
                                 loadFullTextForPdfTool { txt ->
                                     aiSourceText = txt
                                     showAiAssistantDialog = true
@@ -1011,21 +1052,21 @@ fun PdfViewerScreen(
                             accentColor = PdfRed,
                             active = true,
                             testTag = "pdf_ribbon_organize_btn",
-                            onClick = onOpenOrganizer
+                            onClick = { onCloseMenu(); onOpenOrganizer() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.ContentCut,
                             label = "Dividir",
                             accentColor = PdfRed,
                             testTag = "pdf_ribbon_split_btn",
-                            onClick = { showSplitDialog = true }
+                            onClick = { showSplitDialog = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.AutoMirrored.Filled.CallMerge,
                             label = "Unir PDFs",
                             accentColor = PdfRed,
                             testTag = "pdf_ribbon_merge_btn",
-                            onClick = { showMergeDialog = true }
+                            onClick = { showMergeDialog = true; onCloseMenu() }
                         )
                     }
                     RibbonGroup("Formularios y Revisión") {
@@ -1033,13 +1074,13 @@ fun PdfViewerScreen(
                             icon = Icons.AutoMirrored.Filled.Assignment,
                             label = "Formulario",
                             accentColor = PdfRed,
-                            onClick = { showAcroFormDialog = true }
+                            onClick = { showAcroFormDialog = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.AutoMirrored.Filled.CompareArrows,
                             label = "Comparar",
                             accentColor = PdfRed,
-                            onClick = { showComparePickerDialog = true }
+                            onClick = { showComparePickerDialog = true; onCloseMenu() }
                         )
                     }
                     RibbonGroup("Marcas", showEndDivider = false) {
@@ -1047,7 +1088,7 @@ fun PdfViewerScreen(
                             icon = Icons.Filled.WaterDrop,
                             label = "Marca agua",
                             accentColor = PdfRed,
-                            onClick = { showWatermarkDialog = true }
+                            onClick = { showWatermarkDialog = true; onCloseMenu() }
                         )
                     }
                 }
@@ -1059,7 +1100,7 @@ fun PdfViewerScreen(
                             label = "Navegar",
                             accentColor = PdfRed,
                             active = activeTool == PdfAnnotationTool.NONE,
-                            onClick = { activeTool = PdfAnnotationTool.NONE }
+                            onClick = { activeTool = PdfAnnotationTool.NONE; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Verified,
@@ -1067,7 +1108,7 @@ fun PdfViewerScreen(
                             accentColor = PdfRed,
                             active = activeTool == PdfAnnotationTool.SIGNATURE_PLACE,
                             testTag = "pdf_saved_signature_btn",
-                            onClick = { showSignatureDialog = true }
+                            onClick = { showSignatureDialog = true; onCloseMenu() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Draw,
@@ -1079,6 +1120,7 @@ fun PdfViewerScreen(
                                     activeInkColor = android.graphics.Color.rgb(211, 47, 47)
                                 }
                                 activeTool = PdfAnnotationTool.PEN
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -1089,6 +1131,7 @@ fun PdfViewerScreen(
                             onClick = {
                                 activeInkColor = android.graphics.Color.rgb(250, 204, 21)
                                 activeTool = PdfAnnotationTool.HIGHLIGHTER
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -1096,7 +1139,7 @@ fun PdfViewerScreen(
                             label = "Texto/Sello",
                             accentColor = PdfRed,
                             active = activeTool == PdfAnnotationTool.TEXT_STAMP_PLACE,
-                            onClick = { showTextStampDialog = true }
+                            onClick = { showTextStampDialog = true; onCloseMenu() }
                         )
                     }
                     RibbonGroup("Color") {
@@ -1115,7 +1158,7 @@ fun PdfViewerScreen(
                             palette.forEach { argb ->
                                 val selected = activeInkColor == argb
                                 Surface(
-                                    onClick = { activeInkColor = argb },
+                                    onClick = { activeInkColor = argb; onCloseMenu() },
                                     shape = CircleShape,
                                     color = Color(argb),
                                     border = BorderStroke(
@@ -1139,6 +1182,7 @@ fun PdfViewerScreen(
                                     1 -> textStamps.removeLastOrNull()
                                     2 -> signaturePlacements.removeLastOrNull()
                                 }
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -1150,6 +1194,7 @@ fun PdfViewerScreen(
                                 textStamps.clear()
                                 signaturePlacements.clear()
                                 annotationHistory.clear()
+                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -1158,6 +1203,7 @@ fun PdfViewerScreen(
                             accentColor = PdfRed,
                             active = inkStrokes.isNotEmpty() || textStamps.isNotEmpty() || signaturePlacements.isNotEmpty(),
                             onClick = {
+                                onCloseMenu()
                                 if (inkStrokes.isNotEmpty() || textStamps.isNotEmpty() || signaturePlacements.isNotEmpty()) {
                                     showSaveAnnotationsDialog = true
                                 }
@@ -1281,16 +1327,23 @@ fun PdfViewerScreen(
             }
         }
 
-        // 4. Lienzo principal de páginas del PDF
+        // 4. Lienzo principal de páginas del PDF con pinch-to-zoom de 2 dedos
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .detectTwoFingerPinchZoom(
+                    currentZoomProvider = { latestZoom },
+                    minZoom = 50f,
+                    maxZoom = 300f,
+                    onZoomChange = onZoomChange,
+                    onPinchActiveChange = { isPinchingZoom = it }
+                )
         ) {
             val availableWidth = maxWidth
             val zoomScale = zoomPercent / 100f
             val targetPageWidth: Dp = ((availableWidth.value - 24f).coerceAtLeast(240f) * zoomScale)
-                .coerceIn(220f, 1100f)
+                .coerceIn(180f, 1800f)
                 .dp
 
             when {
@@ -1369,6 +1422,8 @@ fun PdfViewerScreen(
                     val scrollEnabled = activeTool == PdfAnnotationTool.NONE ||
                         activeTool == PdfAnnotationTool.TEXT_STAMP_PLACE ||
                         activeTool == PdfAnnotationTool.SIGNATURE_PLACE
+                    val useHorizontalPan = zoomPercent > 105f
+                    val verticalHorizScroll = rememberScrollState()
                     if (orientation == PdfViewOrientation.VERTICAL) {
                         LazyColumn(
                             state = verticalListState,
@@ -1378,6 +1433,7 @@ fun PdfViewerScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .fillMaxSize()
+                                .then(if (useHorizontalPan && scrollEnabled) Modifier.horizontalScroll(verticalHorizScroll) else Modifier)
                                 .testTag("pdf_vertical_pages_list")
                         ) {
                             items(handle.pageCount, key = { it }) { pageIdx ->
@@ -1510,16 +1566,39 @@ fun PdfViewerScreen(
                     }
                 }
             }
+
+            if (openMenuIndex != null) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onCloseMenu() }
+                )
+            }
+
+            ZoomPercentageIndicatorOverlay(
+                zoomPercent = zoomPercent,
+                visible = showZoomHud,
+                accentColor = PdfRed,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+            )
         }
 
-        // 5. Barra de estado inferior con zoom (50% - 200%)
+        // 5. Barra de estado inferior con zoom (50% - 300%)
         val totalPages = pdfHandle?.pageCount ?: 0
         val safePage = if (totalPages > 0) currentPageNumber.coerceIn(1, totalPages) else 0
         OfficeStatusBarWithZoom(
             statusText = "Página $safePage de $totalPages • ${orientation.spanishLabel} • PDF",
             accentColor = PdfRed,
             zoomPercent = zoomPercent,
-            onZoomChange = { zoomPercent = it }
+            onZoomChange = {
+                showZoomHud = true
+                onZoomChange(it)
+            }
         )
     }
 
@@ -1766,13 +1845,13 @@ fun PdfViewerScreen(
                 }
                 pendingSignature = SavedSignature(name = name.ifBlank { "Firma" }, strokes = strokes, colorArgb = colorArgb)
                 showSignatureDialog = false
-                selectedRibbonTab = 3
+                onCloseMenu()
                 activeTool = PdfAnnotationTool.SIGNATURE_PLACE
             },
             onSelectSavedSignature = { sig ->
                 pendingSignature = sig
                 showSignatureDialog = false
-                selectedRibbonTab = 3
+                onCloseMenu()
                 activeTool = PdfAnnotationTool.SIGNATURE_PLACE
             },
             onDismiss = { showSignatureDialog = false }
