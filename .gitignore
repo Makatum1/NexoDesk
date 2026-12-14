@@ -15,5 +15,18 @@
 .cxx
 local.properties
 .env
+.env.*
+!.env.example
 debug.keystore
-.android-preview/
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.apk
+*.aab
+*.zip
+
+# Local IDE and assistant configuration
+.aistudio/
+.antigravity/
+.vscode/
