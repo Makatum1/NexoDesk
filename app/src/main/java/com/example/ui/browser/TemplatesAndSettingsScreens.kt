@@ -22,9 +22,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,10 +38,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -51,6 +58,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.OfficeTemplate
@@ -197,10 +206,12 @@ fun SettingsScreen(
     onPreferOdfChange: (Boolean) -> Unit,
     onAutoSaveChange: (Boolean) -> Unit,
     onAuthorNameChange: (String) -> Unit,
-    onShowFormattingMarksChange: (Boolean) -> Unit
+    onShowFormattingMarksChange: (Boolean) -> Unit,
+    onConfigureAppLock: (enabled: Boolean, newPin: String?, useBiometric: Boolean) -> Unit = { _, _, _ -> }
 ) {
     BackHandler(onBack = onBack)
     var authorInput by remember(settings.authorName) { mutableStateOf(settings.authorName) }
+    var showPinSetupDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -320,7 +331,104 @@ fun SettingsScreen(
                         .testTag("settings_author_input")
                 )
             }
+
+            // Seguridad y bloqueo con PIN / Biometría
+            SettingsSectionCard(title = "Seguridad y bloqueo") {
+                SettingToggleRow(
+                    title = "Bloquear app al abrir (PIN)",
+                    subtitle = "Protege tus documentos con un PIN numérico de 4 a 8 dígitos",
+                    checked = settings.appLockEnabled,
+                    onCheckedChange = { wantEnable ->
+                        if (wantEnable) {
+                            if (settings.appLockPinHash.isBlank()) {
+                                showPinSetupDialog = true
+                            } else {
+                                onConfigureAppLock(true, null, settings.useBiometricUnlock)
+                            }
+                        } else {
+                            onConfigureAppLock(false, null, settings.useBiometricUnlock)
+                        }
+                    }
+                )
+                if (settings.appLockEnabled) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    SettingToggleRow(
+                        title = "Usar huella o biometría (Android 9+)",
+                        subtitle = "Permite desbloquear rápidamente con biometría cuando el PIN está activo",
+                        checked = settings.useBiometricUnlock,
+                        onCheckedChange = { useBio ->
+                            onConfigureAppLock(true, null, useBio)
+                        }
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = { showPinSetupDialog = true }) {
+                        Icon(Icons.Filled.Lock, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Cambiar PIN de acceso")
+                    }
+                }
+            }
         }
+    }
+
+    if (showPinSetupDialog) {
+        var pinInput by remember { mutableStateOf("") }
+        var confirmInput by remember { mutableStateOf("") }
+        val valid = pinInput.length in 4..8 && pinInput.all { it.isDigit() } && pinInput == confirmInput
+
+        AlertDialog(
+            onDismissRequest = { showPinSetupDialog = false },
+            icon = { Icon(Icons.Filled.Lock, null, tint = NexoOrange) },
+            title = { Text("Configurar PIN de acceso") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = { s ->
+                            val filtered = s.filter { it.isDigit() }.take(8)
+                            pinInput = filtered
+                        },
+                        label = { Text("Nuevo PIN (4 a 8 dígitos)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = confirmInput,
+                        onValueChange = { s ->
+                            val filtered = s.filter { it.isDigit() }.take(8)
+                            confirmInput = filtered
+                        },
+                        label = { Text("Confirmar PIN") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (confirmInput.isNotEmpty() && pinInput != confirmInput) {
+                        Text(
+                            text = "Los PIN no coinciden",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showPinSetupDialog = false
+                        onConfigureAppLock(true, pinInput, settings.useBiometricUnlock)
+                    },
+                    enabled = valid,
+                    colors = ButtonDefaults.buttonColors(containerColor = NexoOrange)
+                ) { Text("Guardar PIN") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPinSetupDialog = false }) { Text("Cancelar") }
+            }
+        )
     }
 }
 

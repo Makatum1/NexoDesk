@@ -1,17 +1,24 @@
 package com.example.data
 
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.example.engine.CalcCodec
 import com.example.engine.ImpressCodec
+import com.example.engine.PdfComparisonReport
 import com.example.engine.PdfCompressionLevel
 import com.example.engine.PdfCompressionStats
 import com.example.engine.PdfExporter
+import com.example.engine.PdfImageExportFormat
 import com.example.engine.PdfInkAnnotation
 import com.example.engine.PdfPageSpec
+import com.example.engine.PdfSignaturePlacement
 import com.example.engine.PdfSplitMode
 import com.example.engine.PdfTextStampAnnotation
 import com.example.engine.PdfToolboxEngine
@@ -150,7 +157,24 @@ class DocumentRepository(
 
     suspend fun importFromUri(uri: Uri): DocumentEntity = withContext(Dispatchers.IO) {
         val originalName = resolveDisplayName(uri) ?: "Documento_importado.odt"
-        val format = DocumentFormat.fromFileName(originalName)
+        val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
+        val ext = originalName.substringAfterLast('.', "").lowercase()
+        val isImage = mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "bmp")
+        if (isImage) {
+            val imgTitle = originalName.substringBeforeLast('.').ifBlank { "Imagen escaneada" }
+            return@withContext createPdfFromImages(
+                uris = listOf(uri),
+                title = imgTitle,
+                makeSearchableWithOcr = true
+            )
+        }
+
+        val format = when (ext) {
+            "doc" -> DocumentFormat.DOCX
+            "xls" -> DocumentFormat.XLSX
+            "ppt" -> DocumentFormat.PPTX
+            else -> DocumentFormat.fromFileName(originalName)
+        }
         val title = originalName.substringBeforeLast('.').ifBlank { "Documento importado" }
         val id = UUID.randomUUID().toString()
         val fileName = "${sanitizeFileName(title)}_${id.take(6)}.${format.extension}"
@@ -244,6 +268,7 @@ class DocumentRepository(
     suspend fun saveScannedPdfDocument(
         title: String,
         pages: List<ScannedPage>,
+        makeSearchableWithOcr: Boolean = true,
         onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
     ): DocumentEntity = withContext(Dispatchers.IO) {
         val id = UUID.randomUUID().toString()
@@ -252,12 +277,15 @@ class DocumentRepository(
         val destFile = File(docsDir, fileName)
 
         ScannerEngine.exportScannedPagesToPdf(
+            context = context,
             pages = pages,
             outputFile = destFile,
+            makeSearchableWithOcr = makeSearchableWithOcr,
             onProgress = onProgress
         )
 
         val pageLabel = if (pages.size == 1) "1 página escaneada" else "${pages.size} páginas escaneadas"
+        val ocrTag = if (makeSearchableWithOcr) " • OCR buscable" else ""
         val entity = DocumentEntity(
             id = id,
             title = safeTitle,
@@ -268,7 +296,7 @@ class DocumentRepository(
             sizeBytes = destFile.length(),
             lastModified = System.currentTimeMillis(),
             isFavorite = false,
-            previewSnippet = "Documento PDF • $pageLabel"
+            previewSnippet = "Documento PDF • $pageLabel$ocrTag"
         )
         dao.upsert(entity)
         entity
@@ -437,6 +465,31 @@ class DocumentRepository(
         copyEntity
     }
 
+    suspend fun moveToTrash(entity: DocumentEntity) = withContext(Dispatchers.IO) {
+        dao.moveToTrash(entity.id, System.currentTimeMillis())
+    }
+
+    suspend fun restoreFromTrash(entity: DocumentEntity) = withContext(Dispatchers.IO) {
+        dao.restoreFromTrash(entity.id)
+    }
+
+    suspend fun emptyTrash(): Int = withContext(Dispatchers.IO) {
+        val trashed = dao.getTrashed()
+        trashed.forEach { doc ->
+            runCatching { File(doc.filePath).delete() }
+            dao.deleteById(doc.id)
+        }
+        trashed.size
+    }
+
+    suspend fun moveDocumentToFolder(entity: DocumentEntity, folderName: String) = withContext(Dispatchers.IO) {
+        dao.setFolder(entity.id, folderName.trim(), System.currentTimeMillis())
+    }
+
+    suspend fun clearFolderFromDocuments(folderName: String) = withContext(Dispatchers.IO) {
+        dao.clearFolderName(folderName)
+    }
+
     suspend fun deleteDocument(entity: DocumentEntity) = withContext(Dispatchers.IO) {
         runCatching { File(entity.filePath).delete() }
         dao.deleteById(entity.id)
@@ -542,16 +595,18 @@ class DocumentRepository(
         source: DocumentEntity,
         inkStrokes: List<PdfInkAnnotation>,
         textStamps: List<PdfTextStampAnnotation>,
+        signatures: List<PdfSignaturePlacement> = emptyList(),
         watermark: PdfWatermarkOptions?,
         overwriteExisting: Boolean,
         newTitle: String? = null
     ): DocumentEntity = withContext(Dispatchers.IO) {
+        val combinedInk = inkStrokes + PdfToolboxEngine.expandSignaturesToInk(signatures)
         if (overwriteExisting) {
             val targetFile = File(source.filePath)
             PdfToolboxEngine.applyAnnotationsAndMarks(
                 context = context,
                 sourceFile = targetFile,
-                inkStrokes = inkStrokes,
+                inkStrokes = combinedInk,
                 textStamps = textStamps,
                 watermark = watermark,
                 outputFile = targetFile
@@ -568,7 +623,7 @@ class DocumentRepository(
             PdfToolboxEngine.applyAnnotationsAndMarks(
                 context = context,
                 sourceFile = File(source.filePath),
-                inkStrokes = inkStrokes,
+                inkStrokes = combinedInk,
                 textStamps = textStamps,
                 watermark = watermark,
                 outputFile = destFile
@@ -576,6 +631,145 @@ class DocumentRepository(
             upsertNewPdfEntity(id, safeTitle, destFile)
         }
     }
+
+    suspend fun createPdfFromImages(
+        uris: List<Uri>,
+        title: String,
+        makeSearchableWithOcr: Boolean = false,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
+    ): DocumentEntity = withContext(Dispatchers.IO) {
+        val (id, safeTitle, destFile) = allocatePdfTarget(title, "Imágenes a PDF")
+        val pages = PdfToolboxEngine.imagesToPdf(
+            context = context,
+            imageUris = uris,
+            outputFile = destFile,
+            makeSearchableWithOcr = makeSearchableWithOcr,
+            onProgress = onProgress
+        ).getOrThrow()
+        val label = if (pages == 1) "1 página" else "$pages páginas"
+        upsertNewPdfEntity(id, safeTitle, destFile, "PDF desde imágenes • $label")
+    }
+
+    suspend fun exportPdfPagesToGalleryImages(
+        source: DocumentEntity,
+        pageIndices0Based: List<Int>?,
+        format: PdfImageExportFormat,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
+    ): Pair<List<File>, Int> = withContext(Dispatchers.IO) {
+        val outDir = File(exportsDir, "pdf_imgs_${UUID.randomUUID().toString().take(8)}").apply { mkdirs() }
+        val files = PdfToolboxEngine.exportPdfPagesToImages(
+            context = context,
+            sourceFile = File(source.filePath),
+            pageIndices0Based = pageIndices0Based,
+            format = format,
+            outputDir = outDir,
+            baseName = source.title,
+            onProgress = onProgress
+        ).getOrThrow()
+
+        var savedToGallery = 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val mime = if (format == PdfImageExportFormat.PNG) "image/png" else "image/jpeg"
+            files.forEach { file ->
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
+                    put(MediaStore.Images.Media.MIME_TYPE, mime)
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/NexoDesk")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val itemUri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                if (itemUri != null) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(itemUri)?.use { out ->
+                            file.inputStream().use { inp -> inp.copyTo(out) }
+                        }
+                        values.clear()
+                        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                        context.contentResolver.update(itemUri, values, null, null)
+                        savedToGallery++
+                    }
+                }
+            }
+        }
+        files to savedToGallery
+    }
+
+    suspend fun makePdfSearchableWithOcr(
+        source: DocumentEntity,
+        overwriteExisting: Boolean,
+        newTitle: String? = null,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
+    ): Pair<DocumentEntity, Int> = withContext(Dispatchers.IO) {
+        if (overwriteExisting) {
+            val targetFile = File(source.filePath)
+            val lines = PdfToolboxEngine.makePdfSearchableWithOcr(
+                context = context,
+                sourceFile = targetFile,
+                outputFile = targetFile,
+                onProgress = onProgress
+            ).getOrThrow()
+            val updated = source.copy(
+                sizeBytes = targetFile.length(),
+                lastModified = System.currentTimeMillis(),
+                previewSnippet = "${probePdfSnippet(targetFile)} • OCR buscable"
+            )
+            dao.upsert(updated)
+            updated to lines
+        } else {
+            val (id, safeTitle, destFile) = allocatePdfTarget(newTitle.orEmpty(), "${source.title}_OCR")
+            val lines = PdfToolboxEngine.makePdfSearchableWithOcr(
+                context = context,
+                sourceFile = File(source.filePath),
+                outputFile = destFile,
+                onProgress = onProgress
+            ).getOrThrow()
+            upsertNewPdfEntity(id, safeTitle, destFile, "${probePdfSnippet(destFile)} • OCR buscable") to lines
+        }
+    }
+
+    suspend fun fillPdfAcroForm(
+        source: DocumentEntity,
+        textValues: Map<String, String>,
+        checkValues: Map<String, Boolean>,
+        flatten: Boolean,
+        overwriteExisting: Boolean,
+        newTitle: String? = null
+    ): DocumentEntity = withContext(Dispatchers.IO) {
+        if (overwriteExisting) {
+            val targetFile = File(source.filePath)
+            PdfToolboxEngine.fillAcroFormFields(
+                context = context,
+                sourceFile = targetFile,
+                textValues = textValues,
+                checkValues = checkValues,
+                flattenForm = flatten,
+                outputFile = targetFile
+            ).getOrThrow()
+            val updated = source.copy(
+                sizeBytes = targetFile.length(),
+                lastModified = System.currentTimeMillis(),
+                previewSnippet = probePdfSnippet(targetFile)
+            )
+            dao.upsert(updated)
+            updated
+        } else {
+            val (id, safeTitle, destFile) = allocatePdfTarget(newTitle.orEmpty(), "${source.title}_rellenado")
+            PdfToolboxEngine.fillAcroFormFields(
+                context = context,
+                sourceFile = File(source.filePath),
+                textValues = textValues,
+                checkValues = checkValues,
+                flattenForm = flatten,
+                outputFile = destFile
+            ).getOrThrow()
+            upsertNewPdfEntity(id, safeTitle, destFile)
+        }
+    }
+
+    suspend fun comparePdfDocuments(docA: DocumentEntity, docB: DocumentEntity): PdfComparisonReport =
+        withContext(Dispatchers.IO) {
+            PdfToolboxEngine.comparePdfs(context, File(docA.filePath), File(docB.filePath)).getOrThrow()
+        }
 
     suspend fun compressPdfDocument(
         source: DocumentEntity,

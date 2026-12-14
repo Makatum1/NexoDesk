@@ -9,13 +9,17 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.DocumentEntity
 import com.example.data.DocumentRepository
 import com.example.data.NexoDeskDatabase
+import com.example.data.SavedSignature
 import com.example.data.UserPreferencesRepository
 import com.example.data.UserSettings
+import com.example.engine.PdfComparisonReport
 import com.example.engine.PdfCompressionLevel
 import com.example.engine.PdfConversionResult
 import com.example.engine.PdfErrorKind
+import com.example.engine.PdfImageExportFormat
 import com.example.engine.PdfInkAnnotation
 import com.example.engine.PdfPageSpec
+import com.example.engine.PdfSignaturePlacement
 import com.example.engine.PdfSplitMode
 import com.example.engine.PdfTextStampAnnotation
 import com.example.engine.PdfToDocxConverter
@@ -25,6 +29,8 @@ import com.example.model.CalcWorkbook
 import com.example.model.DocumentFormat
 import com.example.model.ImpressPresentation
 import com.example.model.OfficeModule
+import com.example.model.ParagraphKind
+import com.example.model.WriterBlock
 import com.example.model.WriterDocument
 import com.example.ui.theme.AppThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,7 +50,8 @@ enum class DocumentFilter(val spanishLabel: String) {
     WRITER("Texto"),
     CALC("Hojas de cálculo"),
     IMPRESS("Presentaciones"),
-    PDF("PDF")
+    PDF("PDF"),
+    TRASH("Papelera")
 }
 
 enum class DocumentSortOrder(val spanishLabel: String) {
@@ -106,8 +113,10 @@ data class BrowserUiState(
     val documents: List<DocumentEntity> = emptyList(),
     val searchQuery: String = "",
     val filter: DocumentFilter = DocumentFilter.ALL,
+    val selectedFolder: String? = null,
     val sortOrder: DocumentSortOrder = DocumentSortOrder.MODIFIED_DESC,
     val settings: UserSettings = UserSettings(),
+    val trashedCount: Int = 0,
     val isLoading: Boolean = false
 )
 
@@ -119,6 +128,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
 
     private val _searchQuery = MutableStateFlow("")
     private val _filter = MutableStateFlow(DocumentFilter.ALL)
+    private val _selectedFolder = MutableStateFlow<String?>(null)
     private val _sortOrder = MutableStateFlow(DocumentSortOrder.MODIFIED_DESC)
     private val _isLoading = MutableStateFlow(false)
 
@@ -178,7 +188,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         repository.documentsFlow,
         settingsFlow
     ) { docs, _ ->
-        docs.filter { it.format == DocumentFormat.PDF }
+        docs.filter { !it.isTrashed && it.format == DocumentFormat.PDF }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -189,7 +199,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         repository.documentsFlow,
         settingsFlow
     ) { docs, _ ->
-        docs.filter { it.format != DocumentFormat.PDF }
+        docs.filter { !it.isTrashed && it.format != DocumentFormat.PDF }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -200,6 +210,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         repository.documentsFlow,
         _searchQuery,
         _filter,
+        _selectedFolder,
         _sortOrder,
         preferences.settings,
         _isLoading
@@ -208,11 +219,19 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         val allDocs = values[0] as List<DocumentEntity>
         val query = values[1] as String
         val filter = values[2] as DocumentFilter
-        val sort = values[3] as DocumentSortOrder
-        val settings = values[4] as UserSettings
-        val loading = values[5] as Boolean
+        val folder = values[3] as String?
+        val sort = values[4] as DocumentSortOrder
+        val settings = values[5] as UserSettings
+        val loading = values[6] as Boolean
+
+        val trashedCount = allDocs.count { it.isTrashed }
 
         val filtered = allDocs.filter { doc ->
+            val matchesTrashAndFolder = if (filter == DocumentFilter.TRASH) {
+                doc.isTrashed
+            } else {
+                !doc.isTrashed && (folder == null || doc.folderName.equals(folder, ignoreCase = true))
+            }
             val matchesFilter = when (filter) {
                 DocumentFilter.ALL -> true
                 DocumentFilter.RECENT -> true
@@ -221,12 +240,14 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
                 DocumentFilter.CALC -> doc.module == OfficeModule.CALC
                 DocumentFilter.IMPRESS -> doc.module == OfficeModule.IMPRESS
                 DocumentFilter.PDF -> doc.format == DocumentFormat.PDF
+                DocumentFilter.TRASH -> true
             }
             val matchesQuery = query.isBlank() ||
                 doc.title.contains(query, ignoreCase = true) ||
                 doc.formatExtension.contains(query, ignoreCase = true) ||
-                doc.previewSnippet.contains(query, ignoreCase = true)
-            matchesFilter && matchesQuery
+                doc.previewSnippet.contains(query, ignoreCase = true) ||
+                doc.folderName.contains(query, ignoreCase = true)
+            matchesTrashAndFolder && matchesFilter && matchesQuery
         }
 
         val sorted = when (sort) {
@@ -242,8 +263,10 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
             documents = finalDocs,
             searchQuery = query,
             filter = filter,
+            selectedFolder = if (filter == DocumentFilter.TRASH) null else folder,
             sortOrder = sort,
             settings = settings,
+            trashedCount = trashedCount,
             isLoading = loading
         )
     }.stateIn(
@@ -272,6 +295,87 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
 
     fun setFilter(filter: DocumentFilter) {
         _filter.value = filter
+        if (filter == DocumentFilter.TRASH) {
+            _selectedFolder.value = null
+        }
+    }
+
+    fun setSelectedFolder(folderName: String?) {
+        if (_filter.value == DocumentFilter.TRASH) {
+            _filter.value = DocumentFilter.ALL
+        }
+        _selectedFolder.value = folderName
+    }
+
+    fun createCustomFolder(name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            preferences.addCustomFolder(clean)
+            _selectedFolder.value = clean
+            if (_filter.value == DocumentFilter.TRASH) _filter.value = DocumentFilter.ALL
+            _snackbarMessage.value = "Carpeta «$clean» creada"
+        }
+    }
+
+    fun deleteCustomFolder(name: String) {
+        viewModelScope.launch {
+            repository.clearFolderFromDocuments(name)
+            preferences.removeCustomFolder(name)
+            if (_selectedFolder.value.equals(name, ignoreCase = true)) {
+                _selectedFolder.value = null
+            }
+            _snackbarMessage.value = "Carpeta «$name» eliminada (sus archivos siguen en Todos)"
+        }
+    }
+
+    fun moveDocumentToFolder(entity: DocumentEntity, folderName: String) {
+        viewModelScope.launch {
+            val clean = folderName.trim()
+            if (clean.isNotEmpty()) {
+                preferences.addCustomFolder(clean)
+            }
+            repository.moveDocumentToFolder(entity, clean)
+            _snackbarMessage.value = if (clean.isEmpty()) {
+                "«${entity.title}» movido fuera de carpetas"
+            } else {
+                "«${entity.title}» movido a «$clean»"
+            }
+        }
+    }
+
+    fun saveReusableSignature(name: String, strokes: List<List<Pair<Float, Float>>>, colorArgb: Int) {
+        if (strokes.isEmpty()) return
+        viewModelScope.launch {
+            val sig = SavedSignature(
+                name = name.trim().ifEmpty { "Mi firma" },
+                strokes = strokes,
+                colorArgb = colorArgb
+            )
+            preferences.saveSignature(sig)
+            _snackbarMessage.value = "Firma «${sig.name}» guardada para usar en 1 toque"
+        }
+    }
+
+    fun deleteReusableSignature(signatureId: String) {
+        viewModelScope.launch {
+            preferences.deleteSignature(signatureId)
+        }
+    }
+
+    fun configureAppLock(enabled: Boolean, newPin: String?, useBiometric: Boolean) {
+        viewModelScope.launch {
+            preferences.configureAppLock(enabled, newPin, useBiometric)
+            _snackbarMessage.value = if (enabled) {
+                "Bloqueo de seguridad activado"
+            } else {
+                "Bloqueo de seguridad desactivado"
+            }
+        }
+    }
+
+    fun verifyAppLockPin(pin: String): Boolean {
+        return UserPreferencesRepository.verifyPin(pin, settingsFlow.value.appLockPinHash)
     }
 
     fun setSortOrder(order: DocumentSortOrder) {
@@ -449,21 +553,141 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         source: DocumentEntity,
         inkStrokes: List<PdfInkAnnotation>,
         textStamps: List<PdfTextStampAnnotation>,
+        signatures: List<PdfSignaturePlacement> = emptyList(),
         watermark: PdfWatermarkOptions?,
         overwriteExisting: Boolean,
         newTitle: String? = null
     ) {
-        runPdfOperation("Guardando cambios en PDF", "Incrustando trazos, textos y marcas…") { _ ->
+        runPdfOperation("Guardando cambios en PDF", "Incrustando trazos, firmas, textos y marcas…") { _ ->
             val saved = repository.annotateOrMarkPdfDocument(
                 source = source,
                 inkStrokes = inkStrokes,
                 textStamps = textStamps,
+                signatures = signatures,
                 watermark = watermark,
                 overwriteExisting = overwriteExisting,
                 newTitle = newTitle
             )
             _snackbarMessage.value = "PDF guardado: ${saved.title}.pdf"
             _activeScreen.value = ActiveScreen.PdfViewer(saved, startInAnnotateMode = false)
+        }
+    }
+
+    fun createPdfFromImages(
+        uris: List<Uri>,
+        title: String,
+        makeSearchableWithOcr: Boolean = true
+    ) {
+        runPdfOperation("Creando PDF desde imágenes", "Procesando ${uris.size} imagen(es)…") { progress ->
+            val created = repository.createPdfFromImages(uris, title, makeSearchableWithOcr) { cur, tot ->
+                progress(cur, tot, "Convirtiendo imagen $cur de $tot…")
+            }
+            _snackbarMessage.value = "PDF creado: ${created.title}.pdf"
+            openDocument(created)
+        }
+    }
+
+    fun exportPdfToImages(
+        source: DocumentEntity,
+        pageIndices0Based: List<Int>?,
+        format: PdfImageExportFormat,
+        onReadyToShareIfNeeded: (Intent) -> Unit
+    ) {
+        runPdfOperation("Exportando páginas a ${format.extension.uppercase()}", "Renderizando páginas…") { progress ->
+            val (files, galleryCount) = repository.exportPdfPagesToGalleryImages(source, pageIndices0Based, format) { cur, tot ->
+                progress(cur, tot, "Exportando imagen $cur de $tot…")
+            }
+            if (galleryCount > 0) {
+                _snackbarMessage.value = "Guardadas $galleryCount imagen(es) en Imágenes/NexoDesk"
+            } else if (files.isNotEmpty()) {
+                val ctx = getApplication<Application>()
+                val uris = ArrayList<Uri>(files.map {
+                    FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", it)
+                })
+                val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = if (format == PdfImageExportFormat.PNG) "image/png" else "image/jpeg"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                onReadyToShareIfNeeded(Intent.createChooser(shareIntent, "Guardar o compartir imágenes"))
+                _snackbarMessage.value = "Exportadas ${files.size} imagen(es)"
+            }
+        }
+    }
+
+    fun makePdfSearchableWithOcr(
+        source: DocumentEntity,
+        overwriteExisting: Boolean,
+        newTitle: String? = null
+    ) {
+        runPdfOperation("Aplicando OCR buscable", "Reconociendo texto en páginas…") { progress ->
+            val (saved, lineCount) = repository.makePdfSearchableWithOcr(source, overwriteExisting, newTitle) { cur, tot ->
+                progress(cur, tot, "Analizando página $cur de $tot…")
+            }
+            _snackbarMessage.value = "OCR aplicado ($lineCount líneas detectadas): ${saved.title}.pdf"
+            _activeScreen.value = ActiveScreen.PdfViewer(saved, startInAnnotateMode = false)
+        }
+    }
+
+    fun fillPdfAcroForm(
+        source: DocumentEntity,
+        textValues: Map<String, String>,
+        checkValues: Map<String, Boolean>,
+        flatten: Boolean,
+        overwriteExisting: Boolean,
+        newTitle: String? = null
+    ) {
+        runPdfOperation("Guardando formulario PDF", "Rellenando campos interactivos…") { _ ->
+            val saved = repository.fillPdfAcroForm(
+                source = source,
+                textValues = textValues,
+                checkValues = checkValues,
+                flatten = flatten,
+                overwriteExisting = overwriteExisting,
+                newTitle = newTitle
+            )
+            _snackbarMessage.value = "Formulario guardado en «${saved.title}.pdf»"
+            _activeScreen.value = ActiveScreen.PdfViewer(saved, startInAnnotateMode = false)
+        }
+    }
+
+    fun comparePdfDocuments(
+        docA: DocumentEntity,
+        docB: DocumentEntity,
+        onResult: (PdfComparisonReport) -> Unit
+    ) {
+        runPdfOperation("Comparando PDFs", "Analizando diferencias entre «${docA.title}» y «${docB.title}»…") { _ ->
+            val report = repository.comparePdfDocuments(docA, docB)
+            onResult(report)
+        }
+    }
+
+    fun saveAiTextAsWriterDocument(title: String, bodyText: String) {
+        viewModelScope.launch {
+            runCatching {
+                val fmt = if (settingsFlow.value.preferOdfFormat) DocumentFormat.ODT else DocumentFormat.DOCX
+                val created = repository.createFromTemplate(
+                    templateId = "writer_blank",
+                    title = title.ifBlank { "Resumen IA" },
+                    format = fmt,
+                    author = settingsFlow.value.authorName
+                )
+                val blocks = listOf(
+                    WriterBlock.Paragraph(
+                        text = title.ifBlank { "Resumen IA" },
+                        kind = ParagraphKind.HEADING_1
+                    )
+                ) + bodyText.lines().map { line ->
+                    WriterBlock.Paragraph(text = line)
+                }
+                val saved = repository.saveWriterDocument(
+                    created,
+                    WriterDocument(title = created.title, format = fmt, blocks = blocks)
+                )
+                openDocument(saved)
+            }.onFailure {
+                _snackbarMessage.value = "No se pudo guardar el documento: ${it.localizedMessage}"
+            }
         }
     }
 
@@ -530,14 +754,15 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
     fun saveScannedPdf(
         title: String,
         pages: List<ScannedPage>,
-        convertToDocxAfter: Boolean
+        convertToDocxAfter: Boolean,
+        makeSearchableWithOcr: Boolean = true
     ) {
         if (pages.isEmpty() || _isSavingScanPdf.value) return
         viewModelScope.launch {
             _isSavingScanPdf.value = true
             _scanSaveProgressText.value = "Preparando páginas escaneadas…"
             runCatching {
-                repository.saveScannedPdfDocument(title, pages) { current, total ->
+                repository.saveScannedPdfDocument(title, pages, makeSearchableWithOcr) { current, total ->
                     _scanSaveProgressText.value = "Procesando página $current de $total…"
                 }
             }.onSuccess { savedPdf ->
@@ -945,8 +1170,27 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
 
     fun deleteDocument(entity: DocumentEntity) {
         viewModelScope.launch {
-            repository.deleteDocument(entity)
-            _snackbarMessage.value = "Documento eliminado"
+            if (entity.isTrashed) {
+                repository.deleteDocument(entity)
+                _snackbarMessage.value = "«${entity.title}» eliminado definitivamente"
+            } else {
+                repository.moveToTrash(entity)
+                _snackbarMessage.value = "Movido a la papelera: ${entity.title}"
+            }
+        }
+    }
+
+    fun restoreFromTrash(entity: DocumentEntity) {
+        viewModelScope.launch {
+            repository.restoreFromTrash(entity)
+            _snackbarMessage.value = "Restaurado: ${entity.title}"
+        }
+    }
+
+    fun emptyTrash() {
+        viewModelScope.launch {
+            val count = repository.emptyTrash()
+            _snackbarMessage.value = if (count > 0) "Papelera vaciada ($count archivos)" else "La papelera ya está vacía"
         }
     }
 

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Animation
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Circle
@@ -107,6 +108,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.DocumentEntity
+import com.example.engine.AiGeneratedSlideDraft
 import com.example.model.DocumentFormat
 import com.example.model.ImpressPresentation
 import com.example.model.OfficeModule
@@ -117,6 +119,7 @@ import com.example.model.SlideLayoutType
 import com.example.model.SlideThemePalette
 import com.example.model.SlideTransitionType
 import com.example.model.TextAlignOption
+import com.example.ui.components.ImpressAiAssistantDialog
 import com.example.ui.components.NexoDeskNotebookHeader
 import com.example.ui.components.NotebookbarRibbon
 import com.example.ui.components.OfficeColorToolbarButton
@@ -161,7 +164,8 @@ fun ImpressEditorScreen(
     onConvertFormat: (DocumentFormat) -> Unit,
     onExportFile: () -> Unit,
     onExportPdf: () -> Unit,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    onMessage: (String) -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(1) } // Inicio
     var sidebarOpen by remember { mutableStateOf(false) }
@@ -186,6 +190,7 @@ fun ImpressEditorScreen(
     var showTextColorDropdown by remember { mutableStateOf(false) }
     var showLayoutDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
+    var showAiSlidesDialog by remember { mutableStateOf(false) }
 
     BackHandler {
         if (isSlideshowActive) isSlideshowActive = false else onBack()
@@ -224,6 +229,32 @@ fun ImpressEditorScreen(
         activeSlideIdx = insertPos
         selectedElementId = elements.firstOrNull()?.id
         onUpdatePresentation(presentation.copy(slides = mutable))
+    }
+
+    fun appendAiGeneratedSlides(drafts: List<AiGeneratedSlideDraft>) {
+        if (drafts.isEmpty()) return
+        val newSlides = drafts.map { draft ->
+            val bulletText = draft.body.lines()
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .joinToString("\n") { line ->
+                    if (line.startsWith("•")) line else "• $line"
+                }
+            SlideItem(
+                layout = SlideLayoutType.TITLE_AND_CONTENT,
+                transition = activeSlide.transition,
+                elements = listOf(
+                    SlideElement(kind = SlideElementKind.TITLE, text = draft.title),
+                    SlideElement(kind = SlideElementKind.BULLETS, text = bulletText)
+                ),
+                speakerNotes = draft.notes
+            )
+        }
+        val firstNewIndex = presentation.slides.size
+        onUpdatePresentation(presentation.copy(slides = presentation.slides + newSlides))
+        activeSlideIdx = firstNewIndex
+        selectedElementId = newSlides.firstOrNull()?.elements?.firstOrNull()?.id
+        onMessage("${newSlides.size} diapositiva(s) generada(s) con IA")
     }
 
     fun duplicateCurrentSlide() {
@@ -370,6 +401,13 @@ fun ImpressEditorScreen(
                             label = "Diseño",
                             accentColor = ImpressAmber,
                             onClick = { showLayoutDialog = true }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.AutoAwesome,
+                            label = "IA Slides",
+                            accentColor = ImpressAmber,
+                            testTag = "impress_ai_slides_btn",
+                            onClick = { showAiSlidesDialog = true }
                         )
                     }
 
@@ -641,6 +679,12 @@ fun ImpressEditorScreen(
                                     s.copy(speakerNotes = "${prefix}Comentario: Revisar datos antes de presentar.")
                                 }
                             }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.AutoAwesome,
+                            label = "IA Slides",
+                            accentColor = ImpressAmber,
+                            onClick = { showAiSlidesDialog = true }
                         )
                     }
                 }
@@ -1050,6 +1094,16 @@ fun ImpressEditorScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { showLayoutDialog = false }) { Text("Cerrar") } }
+        )
+    }
+
+    if (showAiSlidesDialog) {
+        ImpressAiAssistantDialog(
+            onDismiss = { showAiSlidesDialog = false },
+            onAddSlides = { drafts ->
+                showAiSlidesDialog = false
+                appendAiGeneratedSlides(drafts)
+            }
         )
     }
 

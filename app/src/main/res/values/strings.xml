@@ -33,4 +33,10 @@
     <string name="cd_sort_documents">Ordenar documentos</string>
     <string name="cd_create_new">Crear nuevo documento</string>
     <string name="cd_back">Volver</string>
+    <string name="shortcut_scanner_short">Escáner</string>
+    <string name="shortcut_scanner_long">Escanear documento a PDF</string>
+    <string name="shortcut_pdf_short">Centro PDF</string>
+    <string name="shortcut_pdf_long">Abrir Centro PDF</string>
+    <string name="shortcut_writer_short">Nuevo texto</string>
+    <string name="shortcut_writer_long">Crear documento de texto</string>
 </resources>

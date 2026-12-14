@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,14 +30,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ChromeReaderMode
 import androidx.compose.material.icons.automirrored.filled.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.filled.FormatAlignRight
 import androidx.compose.material.icons.automirrored.filled.FormatIndentDecrease
 import androidx.compose.material.icons.automirrored.filled.FormatIndentIncrease
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -58,6 +62,7 @@ import androidx.compose.material.icons.filled.FormatStrikethrough
 import androidx.compose.material.icons.filled.FormatUnderlined
 import androidx.compose.material.icons.filled.InsertPageBreak
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Numbers
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -66,6 +71,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Spellcheck
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Tag
@@ -147,7 +153,10 @@ import com.example.ui.components.RibbonActionButton
 import com.example.ui.components.RibbonGroup
 import com.example.ui.components.RibbonPillButton
 import com.example.ui.components.SidebarSectionHeader
+import com.example.ui.components.TextAiAssistantDialog
 import com.example.ui.components.parseHexColor
+import com.example.ui.components.rememberNexoDeskTtsController
+import com.example.ui.components.rememberVoiceDictationLauncher
 import com.example.ui.theme.CanvasBackdropDark
 import com.example.ui.theme.CanvasBackdropLight
 import com.example.ui.theme.PaperDark
@@ -510,7 +519,8 @@ fun WriterEditorScreen(
     onExportFile: () -> Unit,
     onExportPdf: () -> Unit,
     onShare: () -> Unit,
-    onDiscardAndBack: () -> Unit = onBack
+    onDiscardAndBack: () -> Unit = onBack,
+    onMessage: (String) -> Unit = {}
 ) {
     var showUnsavedExitDialog by remember { mutableStateOf(false) }
     val requestExit: () -> Unit = {
@@ -551,6 +561,10 @@ fun WriterEditorScreen(
     var showWordCountDialog by remember { mutableStateOf(false) }
     var showSpellCheckDialog by remember { mutableStateOf(false) }
     var showCommentsStrip by remember { mutableStateOf(false) }
+    var isReadingMode by remember { mutableStateOf(false) }
+    var showAiAssistantDialog by remember { mutableStateOf(false) }
+
+    val ttsController = rememberNexoDeskTtsController()
 
     val safeStartIdx = activeStartBlockIdx.coerceIn(0, (document.blocks.size - 1).coerceAtLeast(0))
     val safeEndIdx = activeEndBlockIdx.coerceIn(safeStartIdx, (document.blocks.size - 1).coerceAtLeast(0))
@@ -643,6 +657,22 @@ fun WriterEditorScreen(
     val zoomScale = zoomPercent / 100f
     val segments = remember(document.blocks) { buildDocumentFlowSegments(document.blocks) }
 
+    val startVoiceDictation = rememberVoiceDictationLauncher(
+        onTextRecognized = { spoken ->
+            val needSpace = activeRunText.isNotEmpty() && !activeRunText.endsWith(" ") && !activeRunText.endsWith("\n")
+            insertTextAtCursor(if (needSpace) " $spoken" else spoken, "Dictado por voz")
+        },
+        onUnavailable = onMessage
+    )
+
+    fun extractPlainDocumentText(): String = document.blocks.mapNotNull { block ->
+        when (block) {
+            is WriterBlock.Paragraph -> block.text.takeIf { it.isNotBlank() }
+            is WriterBlock.Table -> block.rows.joinToString("\n") { it.joinToString(" | ") }.takeIf { it.isNotBlank() }
+            else -> null
+        }
+    }.joinToString("\n\n")
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -668,7 +698,48 @@ fun WriterEditorScreen(
             onToggleTheme = onToggleTheme
         )
 
-        // 2. Barra de pestañas Notebookbar (Ribbon) de Writer
+        // 2. Barra de pestañas Notebookbar (Ribbon) de Writer o barra compacta de Modo Lectura
+        if (isReadingMode) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ChromeReaderMode, null, tint = WriterBlue, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = "Modo lectura sin distracciones",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = WriterBlue,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            if (ttsController.isSpeaking) {
+                                ttsController.stop()
+                            } else {
+                                ttsController.speak(extractPlainDocumentText(), onUnavailable = onMessage)
+                            }
+                        }
+                    ) {
+                        Text(if (ttsController.isSpeaking) "Detener voz" else "Escuchar", color = WriterBlue)
+                    }
+                    Button(
+                        onClick = { isReadingMode = false },
+                        colors = ButtonDefaults.buttonColors(containerColor = WriterBlue),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text("Editar")
+                    }
+                }
+            }
+        } else {
         NotebookbarRibbon(
             tabs = WRITER_TABS,
             selectedTabIndex = selectedTab,
@@ -1276,7 +1347,7 @@ fun WriterEditorScreen(
                             }
                         )
                     }
-                    RibbonGroup("Comentarios", showEndDivider = false) {
+                    RibbonGroup("Comentarios") {
                         RibbonActionButton(
                             icon = Icons.Filled.AddComment,
                             label = "Insertar",
@@ -1291,8 +1362,47 @@ fun WriterEditorScreen(
                             onClick = { showCommentsStrip = !showCommentsStrip }
                         )
                     }
+                    RibbonGroup("Lectura, Voz e IA", showEndDivider = false) {
+                        RibbonActionButton(
+                            icon = Icons.AutoMirrored.Filled.ChromeReaderMode,
+                            label = "Lectura",
+                            accentColor = WriterBlue,
+                            active = isReadingMode,
+                            testTag = "writer_read_mode_btn",
+                            onClick = { isReadingMode = true }
+                        )
+                        RibbonActionButton(
+                            icon = if (ttsController.isSpeaking) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                            label = if (ttsController.isSpeaking) "Detener" else "Escuchar",
+                            accentColor = WriterBlue,
+                            active = ttsController.isSpeaking,
+                            testTag = "writer_tts_btn",
+                            onClick = {
+                                if (ttsController.isSpeaking) {
+                                    ttsController.stop()
+                                } else {
+                                    ttsController.speak(extractPlainDocumentText(), onUnavailable = onMessage)
+                                }
+                            }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.Mic,
+                            label = "Dictar",
+                            accentColor = WriterBlue,
+                            testTag = "writer_dictate_btn",
+                            onClick = startVoiceDictation
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.AutoAwesome,
+                            label = "Asistente IA",
+                            accentColor = WriterBlue,
+                            testTag = "writer_ai_btn",
+                            onClick = { showAiAssistantDialog = true }
+                        )
+                    }
                 }
             }
+        }
         }
 
         // Indicadores contextuales (Clonar formato / Control de cambios)
@@ -1349,17 +1459,19 @@ fun WriterEditorScreen(
                 val minPageHeight = (if (document.orientation == PageOrientation.LANDSCAPE) 460f else 680f) *
                     zoomScale.coerceIn(0.65f, 1.35f)
 
-                // Regla horizontal graduada en centímetros
-                WriterCentimeterRuler(
-                    totalCm = if (document.orientation == PageOrientation.LANDSCAPE) 29 else 21,
-                    marginDp = document.pageMarginDp,
-                    modifier = Modifier
-                        .widthIn(max = scaledWidth)
-                        .fillMaxWidth()
-                        .height(24.dp)
-                )
+                if (!isReadingMode) {
+                    // Regla horizontal graduada en centímetros
+                    WriterCentimeterRuler(
+                        totalCm = if (document.orientation == PageOrientation.LANDSCAPE) 29 else 21,
+                        marginDp = document.pageMarginDp,
+                        modifier = Modifier
+                            .widthIn(max = scaledWidth)
+                            .fillMaxWidth()
+                            .height(24.dp)
+                    )
 
-                Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(6.dp))
+                }
 
                 // Hoja de papel completa A4 / Carta continua
                 Surface(
@@ -1412,6 +1524,7 @@ fun WriterEditorScreen(
                                                 zoomScale = zoomScale,
                                                 isDarkPaper = darkBackdrop,
                                                 showFormattingMarks = showFormattingMarks,
+                                                readOnly = isReadingMode,
                                                 minHeightDp = if (segments.size == 1) (minPageHeight - 130f).coerceAtLeast(260f) else 48f,
                                                 onSelectionChanged = { startBlock, endBlock, selRange, fullTxt ->
                                                     activeStartBlockIdx = startBlock
@@ -1554,6 +1667,7 @@ fun WriterEditorScreen(
                                                     zoomScale = zoomScale,
                                                     isDarkPaper = darkBackdrop,
                                                     showFormattingMarks = showFormattingMarks,
+                                                    readOnly = isReadingMode,
                                                     minHeightDp = 300f,
                                                     onSelectionChanged = { s, e, selRange, fullTxt ->
                                                         activeStartBlockIdx = s
@@ -2096,6 +2210,32 @@ fun WriterEditorScreen(
         )
     }
 
+    if (showAiAssistantDialog) {
+        TextAiAssistantDialog(
+            title = "Asistente IA de Writer",
+            sourceText = extractPlainDocumentText(),
+            accentColor = WriterBlue,
+            canModifyDocument = true,
+            onDismiss = { showAiAssistantDialog = false },
+            onAppendResult = { aiText ->
+                showAiAssistantDialog = false
+                insertBlockAfterCursor(
+                    WriterBlock.Paragraph(text = aiText),
+                    "Texto generado por IA"
+                )
+            },
+            onReplaceResult = { aiText ->
+                showAiAssistantDialog = false
+                val newParas = aiText.split("\n").map { WriterBlock.Paragraph(text = it) }
+                commitDoc(
+                    document.copy(blocks = newParas.ifEmpty { listOf(WriterBlock.Paragraph(text = "")) }),
+                    "Texto reemplazado con IA"
+                )
+            },
+            onCopiedMessage = onMessage
+        )
+    }
+
     if (showUnsavedExitDialog) {
         AlertDialog(
             onDismissRequest = { showUnsavedExitDialog = false },
@@ -2250,6 +2390,7 @@ private fun ContinuousParagraphRunEditor(
     zoomScale: Float,
     isDarkPaper: Boolean,
     showFormattingMarks: Boolean,
+    readOnly: Boolean = false,
     minHeightDp: Float,
     onSelectionChanged: (startBlockIdx: Int, endBlockIdx: Int, selection: TextRange, fullText: String) -> Unit,
     onRunEdited: (List<WriterBlock.Paragraph>) -> Unit
@@ -2290,12 +2431,13 @@ private fun ContinuousParagraphRunEditor(
 
     BasicTextField(
         value = fieldValue,
+        readOnly = readOnly,
         onValueChange = { nextValue ->
             val prevCursorLine = lineIndexAtOffset(fieldValue.text, fieldValue.selection.min)
             val newStartLine = lineIndexAtOffset(nextValue.text, nextValue.selection.min)
             val newEndLine = lineIndexAtOffset(nextValue.text, nextValue.selection.max)
 
-            val textChanged = nextValue.text != fieldValue.text
+            val textChanged = !readOnly && nextValue.text != fieldValue.text
             fieldValue = nextValue
 
             if (textChanged) {

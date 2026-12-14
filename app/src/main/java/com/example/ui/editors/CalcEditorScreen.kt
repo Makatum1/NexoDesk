@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.BorderAll
 import androidx.compose.material.icons.filled.Check
@@ -116,6 +117,7 @@ import com.example.model.CellStyle
 import com.example.model.DocumentFormat
 import com.example.model.OfficeModule
 import com.example.model.TextAlignOption
+import com.example.ui.components.CalcAiAssistantDialog
 import com.example.ui.components.NexoDeskNotebookHeader
 import com.example.ui.components.NotebookbarRibbon
 import com.example.ui.components.OfficeColorToolbarButton
@@ -166,7 +168,8 @@ fun CalcEditorScreen(
     onConvertFormat: (DocumentFormat) -> Unit,
     onExportFile: () -> Unit,
     onExportPdf: () -> Unit,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    onMessage: (String) -> Unit = {}
 ) {
     BackHandler { onBack() }
 
@@ -196,6 +199,19 @@ fun CalcEditorScreen(
     var showCommentDialog by remember { mutableStateOf(false) }
     var showLinkDialog by remember { mutableStateOf(false) }
     var showRenameSheetDialog by remember { mutableStateOf(false) }
+    var showCalcAiDialog by remember { mutableStateOf(false) }
+
+    fun buildSheetSummaryForAi(): String {
+        val entries = activeSheet.cells.entries
+            .filter { it.value.rawInput.isNotBlank() }
+            .sortedWith(compareBy({ it.key.row }, { it.key.col }))
+            .take(60)
+        if (entries.isEmpty()) return "(Hoja vacía: ${activeSheet.name})"
+        return "Hoja «${activeSheet.name}»:\n" + entries.joinToString("\n") { (coord, cell) ->
+            val evaluated = FormulaEngine.evaluateCell(activeSheet, coord).displayValue
+            "${coord.toA1()}: ${cell.rawInput}" + if (evaluated != cell.rawInput) " (= $evaluated)" else ""
+        }
+    }
 
     fun updateActiveSheet(transform: (CalcSheet) -> CalcSheet) {
         val updatedSheets = workbook.sheets.mapIndexed { idx, s ->
@@ -679,6 +695,13 @@ fun CalcEditorScreen(
                             onClick = { insertAutoSum() }
                         )
                         RibbonActionButton(
+                            icon = Icons.Filled.AutoAwesome,
+                            label = "Asistente IA",
+                            accentColor = CalcGreen,
+                            testTag = "calc_ai_ribbon_btn",
+                            onClick = { showCalcAiDialog = true }
+                        )
+                        RibbonActionButton(
                             icon = Icons.Filled.ArrowUpward,
                             label = "A-Z",
                             accentColor = CalcGreen,
@@ -796,6 +819,12 @@ fun CalcEditorScreen(
                             accentColor = CalcGreen,
                             onClick = { showFunctionDialog = true }
                         )
+                        RibbonActionButton(
+                            icon = Icons.Filled.AutoAwesome,
+                            label = "IA Fórmulas",
+                            accentColor = CalcGreen,
+                            onClick = { showCalcAiDialog = true }
+                        )
                     }
                 }
 
@@ -892,6 +921,30 @@ fun CalcEditorScreen(
                             color = CalcGreen,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
+                    }
+                    Surface(
+                        onClick = { showCalcAiDialog = true },
+                        shape = RoundedCornerShape(6.dp),
+                        color = CalcGreen.copy(alpha = 0.14f)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = "IA Calc",
+                                tint = CalcGreen,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "IA",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                                color = CalcGreen
+                            )
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -1472,6 +1525,20 @@ fun CalcEditorScreen(
                 ) { Text("Insertar") }
             },
             dismissButton = { TextButton(onClick = { showLinkDialog = false }) { Text("Cancelar") } }
+        )
+    }
+
+    if (showCalcAiDialog) {
+        CalcAiAssistantDialog(
+            selectedCellRef = selectedCoord.toA1(),
+            sheetSummary = buildSheetSummaryForAi(),
+            onDismiss = { showCalcAiDialog = false },
+            onInsertFormula = { formula ->
+                showCalcAiDialog = false
+                formulaDraft = formula
+                commitCellInput(formula)
+                onMessage("Fórmula insertada en ${selectedCoord.toA1()}")
+            }
         )
     }
 

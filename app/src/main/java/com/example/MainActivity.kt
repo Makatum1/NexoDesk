@@ -45,6 +45,7 @@ import com.example.model.OfficeModule
 import com.example.ui.browser.DocumentBrowserScreen
 import com.example.ui.browser.SettingsScreen
 import com.example.ui.browser.TemplatesScreen
+import com.example.ui.components.AppLockScreen
 import com.example.ui.editors.CalcEditorScreen
 import com.example.ui.editors.ImpressEditorScreen
 import com.example.ui.editors.PdfViewerScreen
@@ -82,13 +83,24 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIncomingIntent(intent)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW) {
-            val uri: Uri = intent.data ?: return
-            viewModel.importExternalUri(uri)
+        when (intent?.action) {
+            Intent.ACTION_VIEW -> {
+                val uri: Uri = intent.data ?: return
+                viewModel.importExternalUri(uri)
+            }
+
+            "com.example.SHORTCUT_SCANNER" -> viewModel.navigateToScanner()
+            "com.example.SHORTCUT_PDF_TOOLS" -> viewModel.navigateToPdfTools(null)
+            "com.example.SHORTCUT_NEW_WRITER" -> {
+                val preferOdf = viewModel.browserState.value.settings.preferOdfFormat
+                val fmt = if (preferOdf) DocumentFormat.ODT else DocumentFormat.DOCX
+                viewModel.createNewDocument(OfficeModule.WRITER, "Nota rápida", fmt)
+            }
         }
     }
 }
@@ -115,6 +127,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
 
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingPdfImportCallback by remember { mutableStateOf<((DocumentEntity) -> Unit)?>(null) }
+    val lockActive = browserState.settings.appLockEnabled && browserState.settings.appLockPinHash.isNotBlank()
+    var isSessionUnlocked by remember { mutableStateOf(false) }
 
     LaunchedEffect(snackbarMessage) {
         snackbarMessage?.let { msg ->
@@ -164,6 +178,13 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
         }
     }
 
+    if (lockActive && !isSessionUnlocked) {
+        AppLockScreen(
+            useBiometric = browserState.settings.useBiometricUnlock,
+            onVerifyPin = viewModel::verifyAppLockPin,
+            onUnlocked = { isSessionUnlocked = true }
+        )
+    } else {
     Box(modifier = Modifier.fillMaxSize()) {
         when (val screen = activeScreen) {
             ActiveScreen.Browser -> {
@@ -200,7 +221,13 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                             context.startActivity(chooser)
                         }
                     },
-                    onDeleteDocument = viewModel::deleteDocument
+                    onDeleteDocument = viewModel::deleteDocument,
+                    onFolderSelect = viewModel::setSelectedFolder,
+                    onCreateFolder = viewModel::createCustomFolder,
+                    onDeleteFolder = viewModel::deleteCustomFolder,
+                    onMoveToFolder = viewModel::moveDocumentToFolder,
+                    onRestoreFromTrash = viewModel::restoreFromTrash,
+                    onEmptyTrash = viewModel::emptyTrash
                 )
             }
 
@@ -222,7 +249,11 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onPreferOdfChange = viewModel::setPreferOdf,
                     onAutoSaveChange = viewModel::setAutoSave,
                     onAuthorNameChange = viewModel::setAuthorName,
-                    onShowFormattingMarksChange = viewModel::setShowFormattingMarks
+                    onShowFormattingMarksChange = viewModel::setShowFormattingMarks,
+                    onConfigureAppLock = { enabled, newPin, useBio ->
+                        if (enabled) isSessionUnlocked = true
+                        viewModel.configureAppLock(enabled, newPin, useBio)
+                    }
                 )
             }
 
@@ -260,6 +291,25 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onSplitPdf = { src, mode, baseTitle ->
                         viewModel.splitPdfDocument(src, mode, baseTitle)
                     },
+                    onCreatePdfFromImages = { uris, title, searchable ->
+                        viewModel.createPdfFromImages(uris, title, searchable)
+                    },
+                    onExportPdfToImages = { src, pageIndices, fmt ->
+                        viewModel.exportPdfToImages(src, pageIndices, fmt) { chooser ->
+                            context.startActivity(chooser)
+                        }
+                    },
+                    onMakePdfSearchableOcr = { src, overwrite, newTitle ->
+                        viewModel.makePdfSearchableWithOcr(src, overwrite, newTitle)
+                    },
+                    onFillAcroForm = { src, texts, checks, flatten, overwrite, newTitle ->
+                        viewModel.fillPdfAcroForm(src, texts, checks, flatten, overwrite, newTitle)
+                    },
+                    onComparePdfs = { docA, docB, onResult ->
+                        viewModel.comparePdfDocuments(docA, docB, onResult)
+                    },
+                    onSaveAiTextAsDocument = viewModel::saveAiTextAsWriterDocument,
+                    onShowMessage = viewModel::postMessage,
                     onConvertPdfToDocx = viewModel::convertPdfToDocx,
                     onConvertOfficeToPdf = viewModel::convertOfficeToPdfInLibrary,
                     onApplyWatermark = { src, opts, overwrite, outTitle ->
@@ -349,7 +399,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                                 context.startActivity(chooser)
                             }
                         },
-                        onDiscardAndBack = viewModel::discardAndNavigateToBrowser
+                        onDiscardAndBack = viewModel::discardAndNavigateToBrowser,
+                        onMessage = viewModel::postMessage
                     )
                 } else {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -406,7 +457,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                             viewModel.buildShareIntent(screen.entity, asPdf = false) { chooser ->
                                 context.startActivity(chooser)
                             }
-                        }
+                        },
+                        onMessage = viewModel::postMessage
                     )
                 } else {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -463,7 +515,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                             viewModel.buildShareIntent(screen.entity, asPdf = false) { chooser ->
                                 context.startActivity(chooser)
                             }
-                        }
+                        },
+                        onMessage = viewModel::postMessage
                     )
                 } else {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -485,6 +538,7 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     entity = screen.entity,
                     pdfFile = File(screen.entity.filePath),
                     availablePdfs = allPdfDocs,
+                    savedSignatures = browserState.settings.savedSignatures,
                     startInAnnotateMode = screen.startInAnnotateMode,
                     isDarkTheme = isDark,
                     conversionState = pdfConversionState,
@@ -512,16 +566,19 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onSplitPdf = { mode, baseTitle ->
                         viewModel.splitPdfDocument(screen.entity, mode, baseTitle)
                     },
-                    onSaveAnnotations = { inks, stamps, watermark, overwrite, newTitle ->
+                    onSaveAnnotations = { inks, stamps, sigs, watermark, overwrite, newTitle ->
                         viewModel.annotateOrMarkPdfDocument(
                             source = screen.entity,
                             inkStrokes = inks,
                             textStamps = stamps,
+                            signatures = sigs,
                             watermark = watermark,
                             overwriteExisting = overwrite,
                             newTitle = newTitle
                         )
                     },
+                    onSaveReusableSignature = viewModel::saveReusableSignature,
+                    onDeleteReusableSignature = viewModel::deleteReusableSignature,
                     onCompressPdf = { level, outTitle ->
                         viewModel.compressPdfDocument(screen.entity, level, outTitle)
                     },
@@ -531,6 +588,22 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onUnlockPdf = { pwd, outTitle ->
                         viewModel.unlockPdfDocument(screen.entity, pwd, outTitle)
                     },
+                    onExportPdfToImages = { pageIndices, fmt ->
+                        viewModel.exportPdfToImages(screen.entity, pageIndices, fmt) { chooser ->
+                            context.startActivity(chooser)
+                        }
+                    },
+                    onMakePdfSearchableOcr = { overwrite, newTitle ->
+                        viewModel.makePdfSearchableWithOcr(screen.entity, overwrite, newTitle)
+                    },
+                    onFillAcroForm = { texts, checks, flatten, overwrite, newTitle ->
+                        viewModel.fillPdfAcroForm(screen.entity, texts, checks, flatten, overwrite, newTitle)
+                    },
+                    onCompareWithPdf = { otherPdf, onResult ->
+                        viewModel.comparePdfDocuments(screen.entity, otherPdf, onResult)
+                    },
+                    onSaveAiTextAsDocument = viewModel::saveAiTextAsWriterDocument,
+                    onShowMessage = viewModel::postMessage,
                     onSaveAs = {
                         viewModel.requestExport(screen.entity, asPdf = false)
                     },
@@ -649,5 +722,6 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                 .navigationBarsPadding()
                 .padding(bottom = 16.dp)
         )
+    }
     }
 }

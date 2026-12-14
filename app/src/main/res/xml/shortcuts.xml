@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="scanner"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_scanner_short"
+        android:shortcutLongLabel="@string/shortcut_scanner_long">
+        <intent
+            android:action="com.example.SHORTCUT_SCANNER"
+            android:targetPackage="com.aistudio.nexodesk.rxqvmz"
+            android:targetClass="com.example.MainActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="pdf_tools"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_pdf_short"
+        android:shortcutLongLabel="@string/shortcut_pdf_long">
+        <intent
+            android:action="com.example.SHORTCUT_PDF_TOOLS"
+            android:targetPackage="com.aistudio.nexodesk.rxqvmz"
+            android:targetClass="com.example.MainActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="new_writer"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_writer_short"
+        android:shortcutLongLabel="@string/shortcut_writer_long">
+        <intent
+            android:action="com.example.SHORTCUT_NEW_WRITER"
+            android:targetPackage="com.aistudio.nexodesk.rxqvmz"
+            android:targetClass="com.example.MainActivity" />
+    </shortcut>
+</shortcuts>

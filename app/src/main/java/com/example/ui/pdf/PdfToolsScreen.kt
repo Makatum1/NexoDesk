@@ -1,6 +1,9 @@
 package com.example.ui.pdf
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -22,13 +25,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CallMerge
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.TextSnippet
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.DynamicForm
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -51,30 +59,45 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.DocumentEntity
+import com.example.engine.OcrTextHelper
+import com.example.engine.PdfComparisonReport
 import com.example.engine.PdfCompressionLevel
+import com.example.engine.PdfImageExportFormat
 import com.example.engine.PdfSplitMode
+import com.example.engine.PdfToDocxConverter
 import com.example.engine.PdfWatermarkOptions
+import com.example.ui.components.TextAiAssistantDialog
 import com.example.ui.components.formatFileSizeSpanish
 import com.example.ui.theme.PdfRed
 import com.example.ui.theme.ScannerTeal
 import com.example.ui.theme.WriterBlue
+import kotlinx.coroutines.launch
+import java.io.File
 
 private enum class PendingPdfTool {
     SPLIT,
     ORGANIZE,
     ANNOTATE,
+    ACRO_FORM,
     PDF_TO_DOCX,
+    PDF_TO_IMAGES,
+    SEARCHABLE_OCR,
+    COPY_OCR_TEXT,
+    COMPARE,
+    AI_ASSIST,
     COMPRESS,
     WATERMARK,
     PROTECT,
@@ -94,6 +117,13 @@ fun PdfToolsScreen(
     onOpenScanner: () -> Unit,
     onMergePdfs: (sources: List<DocumentEntity>, outputTitle: String) -> Unit,
     onSplitPdf: (source: DocumentEntity, mode: PdfSplitMode, outputBaseTitle: String) -> Unit,
+    onCreatePdfFromImages: (uris: List<Uri>, title: String, makeSearchable: Boolean) -> Unit,
+    onExportPdfToImages: (source: DocumentEntity, pageIndices: List<Int>?, format: PdfImageExportFormat) -> Unit,
+    onMakePdfSearchableOcr: (source: DocumentEntity, overwrite: Boolean, newTitle: String?) -> Unit,
+    onFillAcroForm: (source: DocumentEntity, textValues: Map<String, String>, checkValues: Map<String, Boolean>, flatten: Boolean, overwrite: Boolean, newTitle: String?) -> Unit,
+    onComparePdfs: (docA: DocumentEntity, docB: DocumentEntity, onResult: (PdfComparisonReport) -> Unit) -> Unit,
+    onSaveAiTextAsDocument: (title: String, bodyText: String) -> Unit,
+    onShowMessage: (String) -> Unit,
     onConvertPdfToDocx: (DocumentEntity) -> Unit,
     onConvertOfficeToPdf: (DocumentEntity) -> Unit,
     onApplyWatermark: (DocumentEntity, PdfWatermarkOptions, Boolean, String) -> Unit,
@@ -102,6 +132,9 @@ fun PdfToolsScreen(
     onUnlockPdf: (DocumentEntity, String, String) -> Unit
 ) {
     BackHandler(onBack = onBack)
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var activePdf by remember(initialPdf?.id) {
         mutableStateOf(initialPdf ?: availablePdfs.firstOrNull())
@@ -112,9 +145,26 @@ fun PdfToolsScreen(
     var watermarkTarget by remember { mutableStateOf<DocumentEntity?>(null) }
     var protectTarget by remember { mutableStateOf<DocumentEntity?>(null) }
     var unlockTarget by remember { mutableStateOf<DocumentEntity?>(null) }
+    var exportImagesTarget by remember { mutableStateOf<DocumentEntity?>(null) }
+    var searchableOcrTarget by remember { mutableStateOf<DocumentEntity?>(null) }
+    var acroFormTarget by remember { mutableStateOf<DocumentEntity?>(null) }
+    var compareTargetA by remember { mutableStateOf<DocumentEntity?>(null) }
+    var compareTargetBTitle by remember { mutableStateOf("") }
+    var comparisonReport by remember { mutableStateOf<PdfComparisonReport?>(null) }
+    var ocrTextResult by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var aiTargetAndText by remember { mutableStateOf<Pair<DocumentEntity, String>?>(null) }
+    var pendingImageUris by remember { mutableStateOf<List<Uri>?>(null) }
     var showOfficePicker by remember { mutableStateOf(false) }
     var pickForTool by remember { mutableStateOf<PendingPdfTool?>(null) }
     var pickSourceOnly by remember { mutableStateOf(false) }
+
+    val pickImagesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            pendingImageUris = uris
+        }
+    }
 
     fun launchToolForPdf(tool: PendingPdfTool, target: DocumentEntity? = activePdf) {
         if (target == null) {
@@ -125,7 +175,35 @@ fun PdfToolsScreen(
             PendingPdfTool.SPLIT -> splitTarget = target
             PendingPdfTool.ORGANIZE -> onOpenPdfOrganizer(target)
             PendingPdfTool.ANNOTATE -> onOpenPdfViewer(target, true)
+            PendingPdfTool.ACRO_FORM -> acroFormTarget = target
             PendingPdfTool.PDF_TO_DOCX -> onConvertPdfToDocx(target)
+            PendingPdfTool.PDF_TO_IMAGES -> exportImagesTarget = target
+            PendingPdfTool.SEARCHABLE_OCR -> searchableOcrTarget = target
+            PendingPdfTool.COPY_OCR_TEXT -> {
+                onShowMessage("Extrayendo texto OCR de «${target.title}»…")
+                scope.launch {
+                    OcrTextHelper.extractOcrTextFromPdf(context, File(target.filePath))
+                        .onSuccess { text -> ocrTextResult = "Texto OCR: ${target.title}" to text }
+                        .onFailure { err -> onShowMessage(err.localizedMessage ?: "No se pudo extraer OCR.") }
+                }
+            }
+            PendingPdfTool.COMPARE -> compareTargetA = target
+            PendingPdfTool.AI_ASSIST -> {
+                onShowMessage("Leyendo contenido del PDF para la IA…")
+                scope.launch {
+                    val directText = PdfToDocxConverter.extractPageTexts(context, File(target.filePath))
+                        .getOrNull()
+                        ?.joinToString("\n\n")
+                        .orEmpty()
+                        .trim()
+                    val finalText = if (directText.length >= 20) {
+                        directText
+                    } else {
+                        OcrTextHelper.extractOcrTextFromPdf(context, File(target.filePath)).getOrDefault("")
+                    }
+                    aiTargetAndText = target to finalText
+                }
+            }
             PendingPdfTool.COMPRESS -> compressTarget = target
             PendingPdfTool.WATERMARK -> watermarkTarget = target
             PendingPdfTool.PROTECT -> protectTarget = target
@@ -282,11 +360,41 @@ fun PdfToolsScreen(
             item {
                 PdfToolActionCard(
                     title = "Rellenar, firmar y anotar",
-                    subtitle = "Firma a mano alzada, resalta párrafos, añade texto libre y estampa sellos (Aprobado, Confidencial).",
+                    subtitle = "Firma guardada en 1 toque, trazo libre, resaltador, textos y sellos.",
                     icon = Icons.Filled.Draw,
                     accent = PdfRed,
                     testTag = "tool_annotate_pdf",
                     onClick = { launchToolForPdf(PendingPdfTool.ANNOTATE) }
+                )
+            }
+            item {
+                PdfToolActionCard(
+                    title = "Rellenar formulario PDF",
+                    subtitle = "Detecta y rellena campos de texto, casillas y opciones interactivas (AcroForm).",
+                    icon = Icons.Filled.DynamicForm,
+                    accent = PdfRed,
+                    testTag = "tool_acroform_pdf",
+                    onClick = { launchToolForPdf(PendingPdfTool.ACRO_FORM) }
+                )
+            }
+            item {
+                PdfToolActionCard(
+                    title = "Asistente IA para PDF",
+                    subtitle = "Resume documentos largos, extrae puntos clave o traduce el contenido con Gemini.",
+                    icon = Icons.Filled.AutoAwesome,
+                    accent = WriterBlue,
+                    testTag = "tool_ai_pdf",
+                    onClick = { launchToolForPdf(PendingPdfTool.AI_ASSIST) }
+                )
+            }
+            item {
+                PdfToolActionCard(
+                    title = "Comparar dos PDFs",
+                    subtitle = "Compara texto página por página entre dos versiones para detectar cambios.",
+                    icon = Icons.AutoMirrored.Filled.CompareArrows,
+                    accent = PdfRed,
+                    testTag = "tool_compare_pdf",
+                    onClick = { launchToolForPdf(PendingPdfTool.COMPARE) }
                 )
             }
             item {
@@ -297,6 +405,46 @@ fun PdfToolsScreen(
                     accent = WriterBlue,
                     testTag = "tool_pdf_to_docx",
                     onClick = { launchToolForPdf(PendingPdfTool.PDF_TO_DOCX) }
+                )
+            }
+            item {
+                PdfToolActionCard(
+                    title = "Imágenes a PDF",
+                    subtitle = "Convierte varias fotos de la galería directamente en un PDF (con opción de OCR buscable).",
+                    icon = Icons.Filled.Image,
+                    accent = PdfRed,
+                    testTag = "tool_images_to_pdf",
+                    onClick = { pickImagesLauncher.launch(arrayOf("image/*")) }
+                )
+            }
+            item {
+                PdfToolActionCard(
+                    title = "PDF a Imágenes (JPG / PNG)",
+                    subtitle = "Exporta todas las páginas o un rango del PDF como imágenes a tu galería.",
+                    icon = Icons.Filled.Image,
+                    accent = PdfRed,
+                    testTag = "tool_pdf_to_images",
+                    onClick = { launchToolForPdf(PendingPdfTool.PDF_TO_IMAGES) }
+                )
+            }
+            item {
+                PdfToolActionCard(
+                    title = "Hacer PDF buscable (OCR)",
+                    subtitle = "Añade una capa invisible de texto OCR para poder buscar en documentos escaneados.",
+                    icon = Icons.Filled.DocumentScanner,
+                    accent = ScannerTeal,
+                    testTag = "tool_searchable_ocr_pdf",
+                    onClick = { launchToolForPdf(PendingPdfTool.SEARCHABLE_OCR) }
+                )
+            }
+            item {
+                PdfToolActionCard(
+                    title = "Copiar texto OCR de PDF",
+                    subtitle = "Extrae rápidamente el texto de páginas escaneadas para copiarlo o enviarlo a Word.",
+                    icon = Icons.AutoMirrored.Filled.TextSnippet,
+                    accent = ScannerTeal,
+                    testTag = "tool_copy_ocr_pdf",
+                    onClick = { launchToolForPdf(PendingPdfTool.COPY_OCR_TEXT) }
                 )
             }
             item {
@@ -470,6 +618,97 @@ fun PdfToolsScreen(
                 activePdf = doc
                 launchToolForPdf(pending, doc)
             }
+        )
+    }
+
+    pendingImageUris?.let { uris ->
+        ImagesToPdfOptionsDialog(
+            imageCount = uris.size,
+            onDismiss = { pendingImageUris = null },
+            onConfirm = { title, withOcr ->
+                pendingImageUris = null
+                onCreatePdfFromImages(uris, title, withOcr)
+            }
+        )
+    }
+
+    exportImagesTarget?.let { target ->
+        ExportPdfImagesDialog(
+            sourcePdf = target,
+            onDismiss = { exportImagesTarget = null },
+            onConfirm = { indices, fmt ->
+                exportImagesTarget = null
+                onExportPdfToImages(target, indices, fmt)
+            }
+        )
+    }
+
+    searchableOcrTarget?.let { target ->
+        MakePdfSearchableOcrDialog(
+            sourcePdf = target,
+            onDismiss = { searchableOcrTarget = null },
+            onConfirm = { overwrite, outTitle ->
+                searchableOcrTarget = null
+                onMakePdfSearchableOcr(target, overwrite, if (overwrite) null else outTitle)
+            }
+        )
+    }
+
+    acroFormTarget?.let { target ->
+        AcroFormFillDialog(
+            sourcePdf = target,
+            onDismiss = { acroFormTarget = null },
+            onConfirm = { textMap, checkMap, flatten, overwrite, outTitle ->
+                acroFormTarget = null
+                onFillAcroForm(target, textMap, checkMap, flatten, overwrite, if (overwrite) null else outTitle)
+            }
+        )
+    }
+
+    compareTargetA?.let { docA ->
+        PickPdfDocumentDialog(
+            title = "Comparar «${docA.title}» con…",
+            pdfs = availablePdfs,
+            onImportFromDevice = onImportPdfFromDevice,
+            onDismiss = { compareTargetA = null },
+            onSelect = { docB ->
+                compareTargetA = null
+                compareTargetBTitle = docB.title
+                onComparePdfs(docA, docB) { report ->
+                    comparisonReport = report
+                }
+            }
+        )
+    }
+
+    comparisonReport?.let { rep ->
+        ComparisonReportDialog(
+            titleA = activePdf?.title ?: "PDF A",
+            titleB = compareTargetBTitle,
+            report = rep,
+            onDismiss = { comparisonReport = null }
+        )
+    }
+
+    ocrTextResult?.let { (dlgTitle, text) ->
+        OcrExtractedTextDialog(
+            title = dlgTitle,
+            extractedText = text,
+            onSaveAsDocument = { body -> onSaveAiTextAsDocument(dlgTitle, body) },
+            onCopiedMessage = onShowMessage,
+            onDismiss = { ocrTextResult = null }
+        )
+    }
+
+    aiTargetAndText?.let { (doc, text) ->
+        TextAiAssistantDialog(
+            title = "Asistente IA • ${doc.title}",
+            sourceText = text,
+            accentColor = PdfRed,
+            canModifyDocument = false,
+            onDismiss = { aiTargetAndText = null },
+            onSaveAsDocument = { body -> onSaveAiTextAsDocument("${doc.title} (IA)", body) },
+            onCopiedMessage = onShowMessage
         )
     }
 }

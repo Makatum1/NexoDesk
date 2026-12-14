@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -73,6 +74,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -113,6 +115,7 @@ import com.example.engine.NormalizedQuad
 import com.example.engine.ScannedPage
 import com.example.engine.ScannerEngine
 import com.example.engine.ScannerFilter
+import com.example.ui.pdf.OcrExtractedTextDialog
 import com.example.ui.theme.CanvasBackdropDark
 import com.example.ui.theme.CanvasBackdropLight
 import com.example.ui.theme.PdfRed
@@ -134,7 +137,12 @@ fun DocumentScannerScreen(
     isSavingPdf: Boolean,
     savingProgressText: String,
     onBack: () -> Unit,
-    onSaveScannedPdf: (title: String, pages: List<ScannedPage>, convertToDocxAfter: Boolean) -> Unit,
+    onSaveScannedPdf: (
+        title: String,
+        pages: List<ScannedPage>,
+        convertToDocxAfter: Boolean,
+        makeSearchableWithOcr: Boolean
+    ) -> Unit,
     onMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -154,6 +162,9 @@ fun DocumentScannerScreen(
     var showSaveDialog by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var showCameraDeniedDialog by remember { mutableStateOf(false) }
+    var makeSearchableOcr by remember { mutableStateOf(true) }
+    var ocrPreviewText by remember { mutableStateOf<String?>(null) }
+    var isRunningQuickOcr by remember { mutableStateOf(false) }
 
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
 
@@ -611,6 +622,22 @@ fun DocumentScannerScreen(
                                             }
                                         }
                                     )
+                                    ScannerBottomToolButton(
+                                        icon = Icons.Filled.ContentCopy,
+                                        label = "Copiar OCR",
+                                        accent = ScannerTeal,
+                                        testTag = "scanner_tool_ocr_copy",
+                                        onClick = {
+                                            if (!isRunningQuickOcr) {
+                                                isRunningQuickOcr = true
+                                                scope.launch {
+                                                    val txt = ScannerEngine.extractOcrText(pages)
+                                                    isRunningQuickOcr = false
+                                                    ocrPreviewText = txt
+                                                }
+                                            }
+                                        }
+                                    )
                                     if (pages.size > 1) {
                                         ScannerBottomToolButton(
                                             icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
@@ -693,11 +720,30 @@ fun DocumentScannerScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "PDF buscable (OCR)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Añade capa de texto invisible para buscar y copiar",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = makeSearchableOcr, onCheckedChange = { makeSearchableOcr = it })
+                    }
                     OutlinedButton(
                         onClick = {
                             showSaveDialog = false
                             val finalTitle = scanTitle.trim().ifBlank { defaultTitle }
-                            onSaveScannedPdf(finalTitle, pages, true)
+                            onSaveScannedPdf(finalTitle, pages, true, makeSearchableOcr)
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -719,7 +765,7 @@ fun DocumentScannerScreen(
                     onClick = {
                         showSaveDialog = false
                         val finalTitle = scanTitle.trim().ifBlank { defaultTitle }
-                        onSaveScannedPdf(finalTitle, pages, false)
+                        onSaveScannedPdf(finalTitle, pages, false, makeSearchableOcr)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ScannerTeal),
                     modifier = Modifier.testTag("scanner_confirm_save_pdf_btn")
@@ -732,6 +778,32 @@ fun DocumentScannerScreen(
             dismissButton = {
                 TextButton(onClick = { showSaveDialog = false }) { Text("Cancelar") }
             }
+        )
+    }
+
+    ocrPreviewText?.let { ocrText ->
+        OcrExtractedTextDialog(
+            title = "Texto reconocido (OCR)",
+            extractedText = ocrText,
+            onCopiedMessage = onMessage,
+            onDismiss = { ocrPreviewText = null }
+        )
+    }
+
+    if (isRunningQuickOcr) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Reconociendo texto (OCR)") },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), color = ScannerTeal)
+                    Text("Analizando ${pages.size} página(s)…")
+                }
+            },
+            confirmButton = {}
         )
     }
 

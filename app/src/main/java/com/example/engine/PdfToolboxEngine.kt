@@ -2,9 +2,15 @@ package com.example.engine
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.ParcelFileDescriptor
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
@@ -14,12 +20,20 @@ import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
+import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDCheckBox
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDChoice
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDRadioButton
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDTextField
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.util.Matrix
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -98,6 +112,54 @@ data class PdfCompressionStats(
     val compressedBytes: Long,
     val imagesOptimized: Int,
     val pageCount: Int
+)
+
+enum class PdfImageExportFormat(val extension: String, val compressFormat: Bitmap.CompressFormat) {
+    JPG("jpg", Bitmap.CompressFormat.JPEG),
+    PNG("png", Bitmap.CompressFormat.PNG)
+}
+
+data class PdfSignaturePlacement(
+    val pageIndex: Int,
+    val strokes: List<List<Pair<Float, Float>>>,
+    val xFraction: Float,
+    val yFraction: Float,
+    val widthFraction: Float,
+    val heightFraction: Float,
+    val colorArgb: Int
+)
+
+enum class PdfFormFieldKind {
+    TEXT,
+    CHECKBOX,
+    CHOICE,
+    RADIO
+}
+
+data class PdfFormFieldInfo(
+    val fullName: String,
+    val label: String,
+    val kind: PdfFormFieldKind,
+    val value: String,
+    val isChecked: Boolean,
+    val options: List<String> = emptyList(),
+    val isReadOnly: Boolean = false
+)
+
+data class PdfPageDiffItem(
+    val pageNumber: Int,
+    val status: String,
+    val addedLines: List<String>,
+    val removedLines: List<String>
+)
+
+data class PdfComparisonReport(
+    val pagesA: Int,
+    val pagesB: Int,
+    val similarityPercent: Int,
+    val totalAdded: Int,
+    val totalRemoved: Int,
+    val pageDiffs: List<PdfPageDiffItem>
 )
 
 /**
@@ -940,5 +1002,512 @@ object PdfToolboxEngine {
         } finally {
             runCatching { doc?.close() }
         }
+    }
+
+    /**
+     * Convierte un conjunto de firmas posicionadas a trazos vectoriales normalizados.
+     */
+    fun expandSignaturesToInk(placements: List<PdfSignaturePlacement>): List<PdfInkAnnotation> {
+        val out = mutableListOf<PdfInkAnnotation>()
+        placements.forEach { placement ->
+            placement.strokes.forEach { stroke ->
+                if (stroke.size >= 2) {
+                    val mapped = stroke.map { (sx, sy) ->
+                        (placement.xFraction + sx.coerceIn(0f, 1f) * placement.widthFraction).coerceIn(0f, 1f) to
+                            (placement.yFraction + sy.coerceIn(0f, 1f) * placement.heightFraction).coerceIn(0f, 1f)
+                    }
+                    out.add(
+                        PdfInkAnnotation(
+                            pageIndex = placement.pageIndex,
+                            points = mapped,
+                            colorArgb = placement.colorArgb,
+                            strokeWidthFraction = 0.0042f,
+                            isHighlighter = false
+                        )
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Exporta páginas de un PDF como imágenes JPG o PNG nítidas.
+     */
+    suspend fun exportPdfPagesToImages(
+        context: Context,
+        sourceFile: File,
+        pageIndices0Based: List<Int>?,
+        format: PdfImageExportFormat,
+        outputDir: File,
+        baseName: String,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
+    ): Result<List<File>> = withContext(Dispatchers.IO) {
+        if (!sourceFile.exists() || sourceFile.length() == 0L) {
+            return@withContext Result.failure(IllegalStateException("El archivo PDF no existe."))
+        }
+        outputDir.mkdirs()
+        val safeBase = baseName.replace(Regex("[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ_-]"), "_").take(30).ifBlank { "pagina" }
+        val exported = mutableListOf<File>()
+        try {
+            ParcelFileDescriptor.open(sourceFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    val targets = pageIndices0Based?.filter { it in 0 until renderer.pageCount }
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: (0 until renderer.pageCount).toList()
+                    targets.forEachIndexed { idx, pIdx ->
+                        onProgress(idx + 1, targets.size)
+                        renderer.openPage(pIdx).use { page ->
+                            val targetW = 1600
+                            val scale = (targetW.toFloat() / page.width.coerceAtLeast(1)).coerceIn(1f, 3f)
+                            val w = (page.width * scale).roundToInt().coerceIn(480, 2200)
+                            val h = (page.height * scale).roundToInt().coerceIn(480, 3200)
+                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            try {
+                                Canvas(bmp).drawColor(Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                val outFile = File(outputDir, "${safeBase}_pag_${pIdx + 1}.${format.extension}")
+                                FileOutputStream(outFile).use { fos ->
+                                    bmp.compress(format.compressFormat, 92, fos)
+                                }
+                                exported.add(outFile)
+                            } finally {
+                                if (!bmp.isRecycled) bmp.recycle()
+                            }
+                        }
+                    }
+                }
+            }
+            Result.success(exported)
+        } catch (_: SecurityException) {
+            Result.failure(SecurityException("El PDF está protegido con contraseña. Desbloquéalo primero."))
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    /**
+     * Convierte una lista de imágenes (URIs) en un PDF multipágina, con opción de capa OCR buscable.
+     */
+    suspend fun imagesToPdf(
+        context: Context,
+        imageUris: List<Uri>,
+        outputFile: File,
+        makeSearchableWithOcr: Boolean = false,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        PdfToDocxConverter.ensureInitialized(context)
+        if (imageUris.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Selecciona al menos una imagen."))
+        }
+        val tempFiles = mutableListOf<File>()
+        var doc: PDDocument? = null
+        try {
+            doc = PDDocument(MemoryUsageSetting.setupTempFileOnly())
+            var pageCount = 0
+            imageUris.forEachIndexed { idx, uri ->
+                onProgress(idx + 1, imageUris.size)
+                val localFile = ScannerEngine.importUriToScanFile(context, uri) ?: return@forEachIndexed
+                tempFiles.add(localFile)
+                val bmp = BitmapFactory.decodeFile(localFile.absolutePath) ?: return@forEachIndexed
+                try {
+                    val isLandscape = bmp.width > bmp.height
+                    val pageRect = if (isLandscape) {
+                        PDRectangle(PDRectangle.A4.height, PDRectangle.A4.width)
+                    } else {
+                        PDRectangle.A4
+                    }
+                    val page = PDPage(pageRect)
+                    doc.addPage(page)
+                    val margin = 16f
+                    val availW = pageRect.width - margin * 2
+                    val availH = pageRect.height - margin * 2
+                    val scale = min(availW / bmp.width.coerceAtLeast(1), availH / bmp.height.coerceAtLeast(1))
+                    val drawW = bmp.width * scale
+                    val drawH = bmp.height * scale
+                    val drawX = (pageRect.width - drawW) / 2f
+                    val drawY = (pageRect.height - drawH) / 2f
+
+                    val pdImg = JPEGFactory.createFromImage(doc, bmp, 0.88f)
+                    val ocrOutput = if (makeSearchableWithOcr) OcrTextHelper.recognizeBitmapWithLines(bmp) else null
+
+                    PDPageContentStream(doc, page).use { cs ->
+                        cs.drawImage(pdImg, drawX, drawY, drawW, drawH)
+                        if (ocrOutput != null && ocrOutput.lines.isNotEmpty()) {
+                            drawInvisibleOcrLayerOnImageRect(
+                                cs = cs,
+                                lines = ocrOutput.lines,
+                                imgX = drawX,
+                                imgY = drawY,
+                                imgW = drawW,
+                                imgH = drawH
+                            )
+                        }
+                    }
+                    pageCount++
+                } finally {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+            }
+            if (pageCount == 0) {
+                throw IllegalStateException("No se pudo procesar ninguna imagen válida.")
+            }
+            outputFile.parentFile?.mkdirs()
+            doc.save(outputFile)
+            Result.success(pageCount)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            runCatching { doc?.close() }
+            tempFiles.forEach { runCatching { it.delete() } }
+        }
+    }
+
+    /**
+     * Dibuja una capa de texto invisible (RenderingMode.NEITHER) alineada sobre una imagen en PDF
+     * para convertir páginas escaneadas o fotos en PDF buscable y seleccionable.
+     */
+    fun drawInvisibleOcrLayerOnImageRect(
+        cs: PDPageContentStream,
+        lines: List<OcrLineBox>,
+        imgX: Float,
+        imgY: Float,
+        imgW: Float,
+        imgH: Float,
+        pageRotationDegrees: Int = 0,
+        cropBox: PDRectangle? = null
+    ) {
+        val font = PDType1Font.HELVETICA
+        cs.saveGraphicsState()
+        cs.setRenderingMode(RenderingMode.NEITHER)
+        lines.forEach { line ->
+            val safe = toWinAnsiSafeText(line.text).trim()
+            if (safe.isEmpty()) return@forEach
+            val boxHFrac = (line.bottomFraction - line.topFraction).coerceIn(0.012f, 0.2f)
+            val fontSize = (boxHFrac * imgH * 0.82f).coerceIn(6f, 32f)
+            if (cropBox != null) {
+                val (px, py) = normalizedScreenToPdfPoint(
+                    fx = line.leftFraction,
+                    fy = line.bottomFraction,
+                    cropBox = cropBox,
+                    pageRotationDegrees = pageRotationDegrees
+                )
+                cs.beginText()
+                cs.setFont(font, fontSize)
+                cs.setTextMatrix(Matrix.getRotateInstance(Math.toRadians(pageRotationDegrees.toDouble()), px, py))
+                cs.showText(safe)
+                cs.endText()
+            } else {
+                val px = imgX + line.leftFraction * imgW
+                val py = imgY + (1f - line.bottomFraction) * imgH
+                cs.beginText()
+                cs.setFont(font, fontSize)
+                cs.newLineAtOffset(px, py)
+                cs.showText(safe)
+                cs.endText()
+            }
+        }
+        cs.restoreGraphicsState()
+    }
+
+    /**
+     * Añade capa de texto OCR invisible a un PDF existente (p. ej. documentos escaneados)
+     * para hacerlo buscable sin modificar su apariencia visual.
+     */
+    suspend fun makePdfSearchableWithOcr(
+        context: Context,
+        sourceFile: File,
+        outputFile: File,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        PdfToDocxConverter.ensureInitialized(context)
+        if (!sourceFile.exists() || sourceFile.length() == 0L) {
+            return@withContext Result.failure(IllegalStateException("El PDF no existe."))
+        }
+        var doc: PDDocument? = null
+        val tempOut = File(outputFile.parentFile ?: context.cacheDir, "${outputFile.name}.ocr.tmp")
+        var totalRecognizedLines = 0
+        try {
+            doc = try {
+                PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly())
+            } catch (_: InvalidPasswordException) {
+                return@withContext Result.failure(SecurityException("El PDF está protegido con contraseña."))
+            }
+            if (doc.isEncrypted) {
+                return@withContext Result.failure(SecurityException("El PDF está cifrado."))
+            }
+
+            ParcelFileDescriptor.open(sourceFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    val count = min(renderer.pageCount, doc.numberOfPages)
+                    for (idx in 0 until count) {
+                        onProgress(idx + 1, count)
+                        val pdPage = doc.getPage(idx)
+                        val cropBox = pdPage.cropBox ?: pdPage.mediaBox
+                        val rot = ((pdPage.rotation % 360) + 360) % 360
+                        val visualW = if (rot == 90 || rot == 270) cropBox.height else cropBox.width
+                        val visualH = if (rot == 90 || rot == 270) cropBox.width else cropBox.height
+
+                        val ocrLines = renderer.openPage(idx).use { page ->
+                            val bmpW = 1400
+                            val scale = bmpW.toFloat() / page.width.coerceAtLeast(1)
+                            val bmpH = (page.height * scale).roundToInt().coerceIn(400, 2600)
+                            val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                            try {
+                                Canvas(bmp).drawColor(Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                OcrTextHelper.recognizeBitmapWithLines(bmp).lines
+                            } finally {
+                                if (!bmp.isRecycled) bmp.recycle()
+                            }
+                        }
+
+                        if (ocrLines.isNotEmpty()) {
+                            totalRecognizedLines += ocrLines.size
+                            PDPageContentStream(
+                                doc,
+                                pdPage,
+                                PDPageContentStream.AppendMode.APPEND,
+                                true,
+                                true
+                            ).use { cs ->
+                                drawInvisibleOcrLayerOnImageRect(
+                                    cs = cs,
+                                    lines = ocrLines,
+                                    imgX = cropBox.lowerLeftX,
+                                    imgY = cropBox.lowerLeftY,
+                                    imgW = visualW,
+                                    imgH = visualH,
+                                    pageRotationDegrees = rot,
+                                    cropBox = cropBox
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            outputFile.parentFile?.mkdirs()
+            doc.save(tempOut)
+            if (outputFile.exists()) outputFile.delete()
+            if (!tempOut.renameTo(outputFile)) {
+                tempOut.copyTo(outputFile, overwrite = true)
+                tempOut.delete()
+            }
+            Result.success(totalRecognizedLines)
+        } catch (t: Throwable) {
+            runCatching { tempOut.delete() }
+            Result.failure(t)
+        } finally {
+            runCatching { doc?.close() }
+        }
+    }
+
+    /**
+     * Lee los campos de formulario interactivos (AcroForm) de un PDF.
+     */
+    suspend fun readAcroFormFields(context: Context, sourceFile: File): Result<List<PdfFormFieldInfo>> =
+        withContext(Dispatchers.IO) {
+            PdfToDocxConverter.ensureInitialized(context)
+            if (!sourceFile.exists() || sourceFile.length() == 0L) {
+                return@withContext Result.failure(IllegalStateException("El PDF no existe."))
+            }
+            var doc: PDDocument? = null
+            try {
+                doc = PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly())
+                if (doc.isEncrypted) {
+                    return@withContext Result.failure(SecurityException("El PDF está protegido con contraseña."))
+                }
+                val acroForm = doc.documentCatalog?.acroForm ?: return@withContext Result.success(emptyList())
+                val fields = mutableListOf<PdfFormFieldInfo>()
+                for (field in acroForm.fieldTree) {
+                    val label = field.alternateFieldName?.takeIf { it.isNotBlank() } ?: field.partialName ?: field.fullyQualifiedName
+                    val ro = field.isReadOnly
+                    when (field) {
+                        is PDTextField -> fields.add(
+                            PdfFormFieldInfo(
+                                fullName = field.fullyQualifiedName,
+                                label = label,
+                                kind = PdfFormFieldKind.TEXT,
+                                value = field.value.orEmpty(),
+                                isChecked = false,
+                                isReadOnly = ro
+                            )
+                        )
+                        is PDCheckBox -> fields.add(
+                            PdfFormFieldInfo(
+                                fullName = field.fullyQualifiedName,
+                                label = label,
+                                kind = PdfFormFieldKind.CHECKBOX,
+                                value = field.value.orEmpty(),
+                                isChecked = field.isChecked,
+                                isReadOnly = ro
+                            )
+                        )
+                        is PDRadioButton -> fields.add(
+                            PdfFormFieldInfo(
+                                fullName = field.fullyQualifiedName,
+                                label = label,
+                                kind = PdfFormFieldKind.RADIO,
+                                value = field.value.orEmpty(),
+                                isChecked = false,
+                                options = field.onValues.toList(),
+                                isReadOnly = ro
+                            )
+                        )
+                        is PDChoice -> fields.add(
+                            PdfFormFieldInfo(
+                                fullName = field.fullyQualifiedName,
+                                label = label,
+                                kind = PdfFormFieldKind.CHOICE,
+                                value = field.value.firstOrNull().orEmpty(),
+                                isChecked = false,
+                                options = field.options.orEmpty(),
+                                isReadOnly = ro
+                            )
+                        )
+                    }
+                }
+                Result.success(fields)
+            } catch (_: InvalidPasswordException) {
+                Result.failure(SecurityException("El PDF está protegido con contraseña."))
+            } catch (t: Throwable) {
+                Result.failure(t)
+            } finally {
+                runCatching { doc?.close() }
+            }
+        }
+
+    /**
+     * Rellena los campos AcroForm de un PDF y opcionalmente los aplana de forma permanente.
+     */
+    suspend fun fillAcroFormFields(
+        context: Context,
+        sourceFile: File,
+        textValues: Map<String, String>,
+        checkValues: Map<String, Boolean>,
+        flattenForm: Boolean,
+        outputFile: File
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        PdfToDocxConverter.ensureInitialized(context)
+        if (!sourceFile.exists() || sourceFile.length() == 0L) {
+            return@withContext Result.failure(IllegalStateException("El PDF no existe."))
+        }
+        var doc: PDDocument? = null
+        val tempOut = File(outputFile.parentFile ?: context.cacheDir, "${outputFile.name}.form.tmp")
+        try {
+            doc = PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly())
+            val acroForm = doc.documentCatalog?.acroForm
+                ?: return@withContext Result.failure(IllegalStateException("Este PDF no contiene campos de formulario rellenables."))
+            var updatedCount = 0
+            for (field in acroForm.fieldTree) {
+                if (field.isReadOnly) continue
+                val key = field.fullyQualifiedName
+                when (field) {
+                    is PDTextField -> if (key in textValues) {
+                        field.setValue(toWinAnsiSafeText(textValues[key].orEmpty()))
+                        updatedCount++
+                    }
+                    is PDCheckBox -> if (key in checkValues) {
+                        if (checkValues[key] == true) field.check() else field.unCheck()
+                        updatedCount++
+                    }
+                    is PDRadioButton -> if (key in textValues) {
+                        val v = textValues[key].orEmpty()
+                        if (v.isNotBlank()) {
+                            runCatching { field.setValue(v) }
+                            updatedCount++
+                        }
+                    }
+                    is PDChoice -> if (key in textValues) {
+                        val v = textValues[key].orEmpty()
+                        if (v.isNotBlank()) {
+                            runCatching { field.setValue(v) }
+                            updatedCount++
+                        }
+                    }
+                }
+            }
+            if (flattenForm) {
+                runCatching { acroForm.flatten() }
+            }
+            outputFile.parentFile?.mkdirs()
+            doc.save(tempOut)
+            if (outputFile.exists()) outputFile.delete()
+            if (!tempOut.renameTo(outputFile)) {
+                tempOut.copyTo(outputFile, overwrite = true)
+                tempOut.delete()
+            }
+            Result.success(updatedCount)
+        } catch (t: Throwable) {
+            runCatching { tempOut.delete() }
+            Result.failure(t)
+        } finally {
+            runCatching { doc?.close() }
+        }
+    }
+
+    /**
+     * Compara dos PDFs página a página por su texto extraído y genera un informe de cambios.
+     */
+    suspend fun comparePdfs(
+        context: Context,
+        fileA: File,
+        fileB: File
+    ): Result<PdfComparisonReport> = withContext(Dispatchers.IO) {
+        PdfToDocxConverter.ensureInitialized(context)
+        val pagesA = PdfToDocxConverter.extractPageTexts(context, fileA).getOrElse { return@withContext Result.failure(it) }
+        val pagesB = PdfToDocxConverter.extractPageTexts(context, fileB).getOrElse { return@withContext Result.failure(it) }
+
+        val maxPages = max(pagesA.size, pagesB.size)
+        val diffs = mutableListOf<PdfPageDiffItem>()
+        var totalAdded = 0
+        var totalRemoved = 0
+        var totalLinesA = 0
+        var matchingLines = 0
+
+        for (i in 0 until maxPages) {
+            val linesA = pagesA.getOrNull(i).orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val linesB = pagesB.getOrNull(i).orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
+            totalLinesA += linesA.size
+
+            val setA = linesA.toSet()
+            val setB = linesB.toSet()
+            val added = linesB.filter { it !in setA }
+            val removed = linesA.filter { it !in setB }
+            matchingLines += linesA.count { it in setB }
+            totalAdded += added.size
+            totalRemoved += removed.size
+
+            val status = when {
+                i >= pagesA.size -> "Página añadida en B"
+                i >= pagesB.size -> "Página eliminada en B"
+                added.isEmpty() && removed.isEmpty() -> "Sin cambios"
+                else -> "${added.size} añadida(s) • ${removed.size} eliminada(s)"
+            }
+            diffs.add(
+                PdfPageDiffItem(
+                    pageNumber = i + 1,
+                    status = status,
+                    addedLines = added,
+                    removedLines = removed
+                )
+            )
+        }
+
+        val unionLines = (totalLinesA + totalAdded).coerceAtLeast(1)
+        val similarity = ((matchingLines.toDouble() / unionLines.toDouble()) * 100.0)
+            .roundToInt().coerceIn(0, 100)
+
+        Result.success(
+            PdfComparisonReport(
+                pagesA = pagesA.size,
+                pagesB = pagesB.size,
+                similarityPercent = if (totalAdded == 0 && totalRemoved == 0) 100 else similarity,
+                totalAdded = totalAdded,
+                totalRemoved = totalRemoved,
+                pageDiffs = diffs
+            )
+        )
     }
 }

@@ -1,21 +1,31 @@
 package com.example
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import com.example.engine.PdfCompressionLevel
+import com.example.engine.PdfFormFieldKind
 import com.example.engine.PdfInkAnnotation
 import com.example.engine.PdfPageSpec
+import com.example.engine.PdfSignaturePlacement
 import com.example.engine.PdfSplitMode
 import com.example.engine.PdfTextStampAnnotation
 import com.example.engine.PdfToolboxEngine
 import com.example.engine.PdfWatermarkOptions
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationWidget
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDAcroForm
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDCheckBox
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDTextField
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -29,6 +39,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.FileOutputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -55,7 +66,10 @@ class PdfToolboxEngineTest {
                     cs.beginText()
                     cs.setFont(PDType1Font.HELVETICA_BOLD, 14f)
                     cs.newLineAtOffset(72f, 700f)
-                    cs.showText(label)
+                    label.lines().forEachIndexed { lineIdx, line ->
+                        if (lineIdx > 0) cs.newLineAtOffset(0f, -18f)
+                        cs.showText(line)
+                    }
                     cs.endText()
                 }
             }
@@ -261,5 +275,125 @@ class PdfToolboxEngineTest {
         assertEquals(1, stats.pageCount)
         assertTrue(out.exists())
         assertTrue(stats.compressedBytes <= stats.originalBytes)
+    }
+
+    @Test
+    fun `expandSignaturesToInk maps signature placement into page ink coordinates`() {
+        val expanded = PdfToolboxEngine.expandSignaturesToInk(
+            listOf(
+                PdfSignaturePlacement(
+                    pageIndex = 1,
+                    strokes = listOf(listOf(0f to 0f, 1f to 1f)),
+                    xFraction = 0.5f,
+                    yFraction = 0.6f,
+                    widthFraction = 0.2f,
+                    heightFraction = 0.1f,
+                    colorArgb = Color.BLUE
+                )
+            )
+        )
+        assertEquals(1, expanded.size)
+        assertEquals(1, expanded[0].pageIndex)
+        assertEquals(Color.BLUE, expanded[0].colorArgb)
+        assertEquals(0.5f, expanded[0].points[0].first, 0.001f)
+        assertEquals(0.6f, expanded[0].points[0].second, 0.001f)
+        assertEquals(0.7f, expanded[0].points[1].first, 0.001f)
+        assertEquals(0.7f, expanded[0].points[1].second, 0.001f)
+    }
+
+    @Test
+    fun `readAcroFormFields and fillAcroFormFields update and flatten form fields`() = runTest {
+        val formPdf = tempFolder.newFile("form.pdf")
+        PDDocument().use { doc ->
+            val page = PDPage(PDRectangle.A4)
+            doc.addPage(page)
+            val acroForm = PDAcroForm(doc)
+            val resources = PDResources()
+            resources.put(COSName.getPDFName("Helv"), PDType1Font.HELVETICA)
+            acroForm.defaultResources = resources
+            doc.documentCatalog.acroForm = acroForm
+
+            val textField = PDTextField(acroForm).apply {
+                partialName = "cliente"
+                alternateFieldName = "Nombre cliente"
+                defaultAppearance = "/Helv 12 Tf 0 g"
+            }
+            val textWidget = PDAnnotationWidget().apply {
+                rectangle = PDRectangle(50f, 700f, 200f, 24f)
+                setPage(page)
+            }
+            textField.widgets = listOf(textWidget)
+            page.annotations.add(textWidget)
+            acroForm.fields.add(textField)
+
+            val checkBox = PDCheckBox(acroForm).apply {
+                partialName = "acepto"
+                alternateFieldName = "Aceptar términos"
+            }
+            val checkWidget = PDAnnotationWidget().apply {
+                rectangle = PDRectangle(50f, 650f, 18f, 18f)
+                setPage(page)
+            }
+            checkBox.widgets = listOf(checkWidget)
+            page.annotations.add(checkWidget)
+            acroForm.fields.add(checkBox)
+
+            doc.save(formPdf)
+        }
+
+        val initialFields = PdfToolboxEngine.readAcroFormFields(context, formPdf).getOrThrow()
+        assertEquals(2, initialFields.size)
+        assertTrue(initialFields.any { it.fullName == "cliente" && it.kind == PdfFormFieldKind.TEXT })
+        assertTrue(initialFields.any { it.fullName == "acepto" && it.kind == PdfFormFieldKind.CHECKBOX && !it.isChecked })
+
+        val filledPdf = File(tempFolder.root, "form_filled.pdf")
+        val updatedCount = PdfToolboxEngine.fillAcroFormFields(
+            context = context,
+            sourceFile = formPdf,
+            textValues = mapOf("cliente" to "Laura Gomez"),
+            checkValues = mapOf("acepto" to true),
+            flattenForm = false,
+            outputFile = filledPdf
+        ).getOrThrow()
+        assertEquals(2, updatedCount)
+
+        val reread = PdfToolboxEngine.readAcroFormFields(context, filledPdf).getOrThrow()
+        assertEquals("Laura Gomez", reread.first { it.fullName == "cliente" }.value)
+        assertTrue(reread.first { it.fullName == "acepto" }.isChecked)
+    }
+
+    @Test
+    fun `comparePdfs detects matching and changed lines across two versions`() = runTest {
+        val pdfA = createSamplePdf("v1.pdf", listOf("Linea fija\nTexto antiguo", "Pagina dos A"))
+        val pdfB = createSamplePdf("v2.pdf", listOf("Linea fija\nTexto nuevo"))
+
+        val report = PdfToolboxEngine.comparePdfs(context, pdfA, pdfB).getOrThrow()
+        assertEquals(2, report.pagesA)
+        assertEquals(1, report.pagesB)
+        assertTrue(report.totalAdded >= 1)
+        assertTrue(report.totalRemoved >= 1)
+        assertTrue(report.similarityPercent in 1..99)
+    }
+
+    @Test
+    fun `imagesToPdf builds multipage PDF from image URIs`() = runTest {
+        val imgFile = tempFolder.newFile("sample_img.png")
+        val bmp = Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(Color.LTGRAY)
+        FileOutputStream(imgFile).use { fos ->
+            bmp.compress(Bitmap.CompressFormat.PNG, 95, fos)
+        }
+        bmp.recycle()
+
+        val outPdf = File(tempFolder.root, "from_img.pdf")
+        val pageCount = PdfToolboxEngine.imagesToPdf(
+            context = context,
+            imageUris = listOf(Uri.fromFile(imgFile)),
+            outputFile = outPdf,
+            makeSearchableWithOcr = false
+        ).getOrThrow()
+
+        assertEquals(1, pageCount)
+        assertEquals(1, PdfToolboxEngine.probePdfSummary(context, outPdf).getOrThrow().pageCount)
     }
 }

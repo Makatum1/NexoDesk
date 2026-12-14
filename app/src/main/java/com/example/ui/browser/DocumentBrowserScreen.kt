@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
@@ -40,11 +41,14 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
@@ -52,6 +56,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -157,7 +162,13 @@ fun DocumentBrowserScreen(
     onConvertFormat: (DocumentEntity, DocumentFormat) -> Unit,
     onExportDocument: (DocumentEntity, Boolean) -> Unit,
     onShareDocument: (DocumentEntity, Boolean) -> Unit,
-    onDeleteDocument: (DocumentEntity) -> Unit
+    onDeleteDocument: (DocumentEntity) -> Unit,
+    onFolderSelect: (String?) -> Unit = {},
+    onCreateFolder: (String) -> Unit = {},
+    onDeleteFolder: (String) -> Unit = {},
+    onMoveToFolder: (DocumentEntity, String) -> Unit = { _, _ -> },
+    onRestoreFromTrash: (DocumentEntity) -> Unit = {},
+    onEmptyTrash: () -> Unit = {}
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -169,18 +180,22 @@ fun DocumentBrowserScreen(
     var renameTarget by remember { mutableStateOf<DocumentEntity?>(null) }
     var detailsTarget by remember { mutableStateOf<DocumentEntity?>(null) }
     var deleteTarget by remember { mutableStateOf<DocumentEntity?>(null) }
+    var moveFolderTarget by remember { mutableStateOf<DocumentEntity?>(null) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var showEmptyTrashConfirm by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet(modifier = Modifier.widthIn(max = 304.dp)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 DrawerHeader()
                 Spacer(Modifier.height(8.dp))
                 DrawerNavItem(
                     label = "Recientes",
                     icon = Icons.Filled.History,
-                    selected = uiState.filter == DocumentFilter.RECENT,
+                    selected = uiState.filter == DocumentFilter.RECENT && uiState.selectedFolder == null,
                     onClick = {
                         onFilterChange(DocumentFilter.RECENT)
                         scope.launch { drawerState.close() }
@@ -189,7 +204,7 @@ fun DocumentBrowserScreen(
                 DrawerNavItem(
                     label = "Todos los documentos",
                     icon = Icons.Filled.FolderOpen,
-                    selected = uiState.filter == DocumentFilter.ALL,
+                    selected = uiState.filter == DocumentFilter.ALL && uiState.selectedFolder == null,
                     onClick = {
                         onFilterChange(DocumentFilter.ALL)
                         scope.launch { drawerState.close() }
@@ -198,12 +213,85 @@ fun DocumentBrowserScreen(
                 DrawerNavItem(
                     label = "Favoritos",
                     icon = Icons.Filled.Star,
-                    selected = uiState.filter == DocumentFilter.FAVORITES,
+                    selected = uiState.filter == DocumentFilter.FAVORITES && uiState.selectedFolder == null,
                     onClick = {
                         onFilterChange(DocumentFilter.FAVORITES)
                         scope.launch { drawerState.close() }
                     }
                 )
+                DrawerNavItem(
+                    label = if (uiState.trashedCount > 0) "Papelera (${uiState.trashedCount})" else "Papelera",
+                    icon = Icons.Filled.Delete,
+                    selected = uiState.filter == DocumentFilter.TRASH,
+                    onClick = {
+                        onFilterChange(DocumentFilter.TRASH)
+                        scope.launch { drawerState.close() }
+                    }
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Carpetas",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    IconButton(
+                        onClick = { showCreateFolderDialog = true },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CreateNewFolder,
+                            contentDescription = "Crear carpeta",
+                            tint = NexoOrange,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (uiState.settings.customFolders.isEmpty()) {
+                    Text(
+                        text = "Pulsa + para crear carpetas personales",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+                    )
+                } else {
+                    uiState.settings.customFolders.forEach { folder ->
+                        val selectedFolder = uiState.selectedFolder.equals(folder, ignoreCase = true)
+                        NavigationDrawerItem(
+                            label = { Text(folder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            selected = selectedFolder,
+                            onClick = {
+                                onFolderSelect(if (selectedFolder) null else folder)
+                                scope.launch { drawerState.close() }
+                            },
+                            icon = { Icon(Icons.Filled.Folder, null, tint = NexoOrange) },
+                            badge = {
+                                IconButton(
+                                    onClick = { onDeleteFolder(folder) },
+                                    modifier = Modifier.size(24.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Eliminar carpeta $folder",
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            },
+                            colors = NavigationDrawerItemDefaults.colors(
+                                selectedContainerColor = NexoOrange.copy(alpha = 0.12f),
+                                selectedIconColor = NexoOrange,
+                                selectedTextColor = NexoOrange
+                            ),
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        )
+                    }
+                }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
                 Text(
                     text = "Módulos ofimáticos",
@@ -308,6 +396,8 @@ fun DocumentBrowserScreen(
                         showAboutDialog = true
                     }
                 )
+                Spacer(Modifier.height(16.dp))
+                }
             }
         }
     ) {
@@ -593,6 +683,69 @@ fun DocumentBrowserScreen(
                         onTemplates = onOpenTemplates
                     )
 
+                    if (uiState.filter == DocumentFilter.TRASH) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Papelera (${uiState.trashedCount})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (uiState.trashedCount > 0) {
+                                    TextButton(onClick = { showEmptyTrashConfirm = true }) {
+                                        Icon(Icons.Filled.DeleteSweep, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Vaciar papelera")
+                                    }
+                                }
+                            }
+                        }
+                    } else if (!uiState.selectedFolder.isNullOrBlank()) {
+                        Surface(
+                            color = NexoOrange.copy(alpha = 0.12f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Filled.Folder, null, tint = NexoOrange, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = "Carpeta: ${uiState.selectedFolder}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = NexoOrange,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                TextButton(onClick = { onFolderSelect(null) }) {
+                                    Text("Ver todos")
+                                }
+                            }
+                        }
+                    }
+
                     if (uiState.documents.isEmpty() && !uiState.isLoading) {
                         EmptyDocumentsState(
                             hasSearch = uiState.searchQuery.isNotBlank(),
@@ -626,6 +779,8 @@ fun DocumentBrowserScreen(
                                     onExportFile = { onExportDocument(doc, false) },
                                     onExportPdf = { onExportDocument(doc, true) },
                                     onShare = { onShareDocument(doc, false) },
+                                    onMoveToFolder = { moveFolderTarget = doc },
+                                    onRestoreFromTrash = { onRestoreFromTrash(doc) },
                                     onDetails = { detailsTarget = doc },
                                     onDelete = { deleteTarget = doc }
                                 )
@@ -656,6 +811,8 @@ fun DocumentBrowserScreen(
                                     onExportFile = { onExportDocument(doc, false) },
                                     onExportPdf = { onExportDocument(doc, true) },
                                     onShare = { onShareDocument(doc, false) },
+                                    onMoveToFolder = { moveFolderTarget = doc },
+                                    onRestoreFromTrash = { onRestoreFromTrash(doc) },
                                     onDetails = { detailsTarget = doc },
                                     onDelete = { deleteTarget = doc }
                                 )
@@ -710,8 +867,18 @@ fun DocumentBrowserScreen(
     deleteTarget?.let { doc ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("Eliminar documento") },
-            text = { Text("¿Seguro que deseas eliminar «${doc.title}.${doc.formatExtension}» de forma permanente?") },
+            title = {
+                Text(if (doc.isTrashed) "Eliminar definitivamente" else "Mover a la papelera")
+            },
+            text = {
+                Text(
+                    if (doc.isTrashed) {
+                        "¿Seguro que deseas eliminar «${doc.title}.${doc.formatExtension}» de forma permanente?"
+                    } else {
+                        "«${doc.title}.${doc.formatExtension}» se moverá a la papelera. Podrás restaurarlo cuando quieras."
+                    }
+                )
+            },
             confirmButton = {
                 Button(
                     onClick = {
@@ -720,11 +887,139 @@ fun DocumentBrowserScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
-                    Text("Eliminar")
+                    Text(if (doc.isTrashed) "Eliminar" else "A papelera")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (showCreateFolderDialog) {
+        var newFolderName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateFolderDialog = false },
+            icon = { Icon(Icons.Filled.CreateNewFolder, null, tint = NexoOrange) },
+            title = { Text("Nueva carpeta") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    label = { Text("Nombre de la carpeta") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val clean = newFolderName.trim()
+                        if (clean.isNotEmpty()) {
+                            onCreateFolder(clean)
+                            onFolderSelect(clean)
+                        }
+                        showCreateFolderDialog = false
+                    },
+                    enabled = newFolderName.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = NexoOrange)
+                ) { Text("Crear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateFolderDialog = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    moveFolderTarget?.let { doc ->
+        var inlineFolder by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { moveFolderTarget = null },
+            icon = { Icon(Icons.Filled.Folder, null, tint = NexoOrange) },
+            title = { Text("Mover «${doc.title}» a carpeta") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        onClick = {
+                            moveFolderTarget = null
+                            onMoveToFolder(doc, "")
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        Text(
+                            text = "Sin carpeta (raíz)",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                    uiState.settings.customFolders.forEach { folder ->
+                        Surface(
+                            onClick = {
+                                moveFolderTarget = null
+                                onMoveToFolder(doc, folder)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (doc.folderName == folder) NexoOrange.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerLow
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Filled.Folder, null, tint = NexoOrange, modifier = Modifier.size(18.dp))
+                                Text(folder)
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                    OutlinedTextField(
+                        value = inlineFolder,
+                        onValueChange = { inlineFolder = it },
+                        label = { Text("O escribe una carpeta nueva") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val clean = inlineFolder.trim()
+                        moveFolderTarget = null
+                        if (clean.isNotEmpty()) {
+                            onMoveToFolder(doc, clean)
+                        }
+                    },
+                    enabled = inlineFolder.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = NexoOrange)
+                ) { Text("Mover a nueva") }
+            },
+            dismissButton = {
+                TextButton(onClick = { moveFolderTarget = null }) { Text("Cerrar") }
+            }
+        )
+    }
+
+    if (showEmptyTrashConfirm) {
+        AlertDialog(
+            onDismissRequest = { showEmptyTrashConfirm = false },
+            title = { Text("Vaciar papelera") },
+            text = { Text("¿Eliminar definitivamente todos los documentos de la papelera (${uiState.trashedCount})? Esta acción no se puede deshacer.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showEmptyTrashConfirm = false
+                        onEmptyTrash()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Vaciar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEmptyTrashConfirm = false }) { Text("Cancelar") }
             }
         )
     }
@@ -911,6 +1206,8 @@ private fun DocumentGridCard(
     onExportFile: () -> Unit,
     onExportPdf: () -> Unit,
     onShare: () -> Unit,
+    onMoveToFolder: () -> Unit = {},
+    onRestoreFromTrash: () -> Unit = {},
     onDetails: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1032,6 +1329,8 @@ private fun DocumentGridCard(
                         onExportFile = onExportFile,
                         onExportPdf = onExportPdf,
                         onShare = onShare,
+                        onMoveToFolder = onMoveToFolder,
+                        onRestoreFromTrash = onRestoreFromTrash,
                         onDetails = onDetails,
                         onDelete = onDelete
                     )
@@ -1055,6 +1354,8 @@ private fun DocumentListRow(
     onExportFile: () -> Unit,
     onExportPdf: () -> Unit,
     onShare: () -> Unit,
+    onMoveToFolder: () -> Unit = {},
+    onRestoreFromTrash: () -> Unit = {},
     onDetails: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1105,8 +1406,9 @@ private fun DocumentListRow(
                     )
                     FormatBadge(extension = doc.formatExtension, module = doc.module)
                 }
+                val folderSuffix = if (doc.folderName.isNotBlank()) " • 📁 ${doc.folderName}" else ""
                 Text(
-                    text = "${formatRelativeDateSpanish(doc.lastModified)} • ${formatFileSizeSpanish(doc.sizeBytes)}",
+                    text = "${formatRelativeDateSpanish(doc.lastModified)} • ${formatFileSizeSpanish(doc.sizeBytes)}$folderSuffix",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1135,6 +1437,8 @@ private fun DocumentListRow(
                     onExportFile = onExportFile,
                     onExportPdf = onExportPdf,
                     onShare = onShare,
+                    onMoveToFolder = onMoveToFolder,
+                    onRestoreFromTrash = onRestoreFromTrash,
                     onDetails = onDetails,
                     onDelete = onDelete
                 )
@@ -1157,12 +1461,33 @@ private fun DocumentOverflowMenu(
     onExportFile: () -> Unit,
     onExportPdf: () -> Unit,
     onShare: () -> Unit,
+    onMoveToFolder: () -> Unit,
+    onRestoreFromTrash: () -> Unit,
     onDetails: () -> Unit,
     onDelete: () -> Unit
 ) {
     val isPdf = doc.format == DocumentFormat.PDF
     val targetFormat = doc.format.counterpartFormat()
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        if (doc.isTrashed) {
+            DropdownMenuItem(
+                text = { Text("Restaurar", fontWeight = FontWeight.SemiBold, color = NexoOrange) },
+                leadingIcon = { Icon(Icons.Filled.RestoreFromTrash, null, tint = NexoOrange) },
+                onClick = { onDismiss(); onRestoreFromTrash() }
+            )
+            DropdownMenuItem(
+                text = { Text("Propiedades") },
+                leadingIcon = { Icon(Icons.Filled.Info, null) },
+                onClick = { onDismiss(); onDetails() }
+            )
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("Eliminar definitivamente", color = MaterialTheme.colorScheme.error) },
+                leadingIcon = { Icon(Icons.Filled.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                onClick = { onDismiss(); onDelete() }
+            )
+            return@DropdownMenu
+        }
         if (isPdf) {
             DropdownMenuItem(
                 text = { Text("Organizar páginas", fontWeight = FontWeight.SemiBold, color = PdfRed) },
@@ -1221,13 +1546,18 @@ private fun DocumentOverflowMenu(
             onClick = { onDismiss(); onShare() }
         )
         DropdownMenuItem(
+            text = { Text("Mover a carpeta…") },
+            leadingIcon = { Icon(Icons.Filled.Folder, null) },
+            onClick = { onDismiss(); onMoveToFolder() }
+        )
+        DropdownMenuItem(
             text = { Text("Propiedades") },
             leadingIcon = { Icon(Icons.Filled.Info, null) },
             onClick = { onDismiss(); onDetails() }
         )
         HorizontalDivider()
         DropdownMenuItem(
-            text = { Text("Eliminar", color = MaterialTheme.colorScheme.error) },
+            text = { Text("Mover a papelera", color = MaterialTheme.colorScheme.error) },
             leadingIcon = { Icon(Icons.Filled.Delete, null, tint = MaterialTheme.colorScheme.error) },
             onClick = { onDismiss(); onDelete() }
         )

@@ -8,8 +8,19 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.ui.theme.AppThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.UUID
 
 private val Context.nexoDeskDataStore by preferencesDataStore(name = "nexodesk_prefs")
+
+data class SavedSignature(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val strokes: List<List<Pair<Float, Float>>>,
+    val colorArgb: Int
+)
 
 data class UserSettings(
     val themeMode: AppThemeMode = AppThemeMode.LIGHT,
@@ -17,7 +28,12 @@ data class UserSettings(
     val autoSaveEnabled: Boolean = true,
     val authorName: String = "Usuario de NexoDesk",
     val isGridView: Boolean = true,
-    val showFormattingMarks: Boolean = false
+    val showFormattingMarks: Boolean = false,
+    val customFolders: List<String> = emptyList(),
+    val savedSignatures: List<SavedSignature> = emptyList(),
+    val appLockEnabled: Boolean = false,
+    val appLockPinHash: String = "",
+    val useBiometricUnlock: Boolean = true
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -29,6 +45,11 @@ class UserPreferencesRepository(private val context: Context) {
         val AUTHOR_NAME = stringPreferencesKey("author_name")
         val IS_GRID_VIEW = booleanPreferencesKey("is_grid_view")
         val SHOW_FORMATTING_MARKS = booleanPreferencesKey("show_formatting_marks")
+        val CUSTOM_FOLDERS_JSON = stringPreferencesKey("custom_folders_json")
+        val SAVED_SIGNATURES_JSON = stringPreferencesKey("saved_signatures_json")
+        val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+        val APP_LOCK_PIN_HASH = stringPreferencesKey("app_lock_pin_hash")
+        val USE_BIOMETRIC_UNLOCK = booleanPreferencesKey("use_biometric_unlock")
     }
 
     val settings: Flow<UserSettings> = context.nexoDeskDataStore.data.map { prefs ->
@@ -41,7 +62,12 @@ class UserPreferencesRepository(private val context: Context) {
             autoSaveEnabled = prefs[Keys.AUTO_SAVE] ?: true,
             authorName = prefs[Keys.AUTHOR_NAME] ?: "Usuario de NexoDesk",
             isGridView = prefs[Keys.IS_GRID_VIEW] ?: true,
-            showFormattingMarks = prefs[Keys.SHOW_FORMATTING_MARKS] ?: false
+            showFormattingMarks = prefs[Keys.SHOW_FORMATTING_MARKS] ?: false,
+            customFolders = decodeStringList(prefs[Keys.CUSTOM_FOLDERS_JSON]),
+            savedSignatures = decodeSignatures(prefs[Keys.SAVED_SIGNATURES_JSON]),
+            appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
+            appLockPinHash = prefs[Keys.APP_LOCK_PIN_HASH] ?: "",
+            useBiometricUnlock = prefs[Keys.USE_BIOMETRIC_UNLOCK] ?: true
         )
     }
 
@@ -67,5 +93,136 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setShowFormattingMarks(show: Boolean) {
         context.nexoDeskDataStore.edit { it[Keys.SHOW_FORMATTING_MARKS] = show }
+    }
+
+    suspend fun addCustomFolder(folderName: String) {
+        val clean = folderName.trim()
+        if (clean.isEmpty()) return
+        context.nexoDeskDataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.CUSTOM_FOLDERS_JSON]).toMutableList()
+            if (current.none { it.equals(clean, ignoreCase = true) }) {
+                current.add(clean)
+                prefs[Keys.CUSTOM_FOLDERS_JSON] = encodeStringList(current)
+            }
+        }
+    }
+
+    suspend fun removeCustomFolder(folderName: String) {
+        context.nexoDeskDataStore.edit { prefs ->
+            val updated = decodeStringList(prefs[Keys.CUSTOM_FOLDERS_JSON])
+                .filterNot { it.equals(folderName, ignoreCase = true) }
+            prefs[Keys.CUSTOM_FOLDERS_JSON] = encodeStringList(updated)
+        }
+    }
+
+    suspend fun saveSignature(signature: SavedSignature) {
+        context.nexoDeskDataStore.edit { prefs ->
+            val list = decodeSignatures(prefs[Keys.SAVED_SIGNATURES_JSON]).toMutableList()
+            list.removeAll { it.id == signature.id }
+            list.add(0, signature)
+            prefs[Keys.SAVED_SIGNATURES_JSON] = encodeSignatures(list.take(6))
+        }
+    }
+
+    suspend fun deleteSignature(signatureId: String) {
+        context.nexoDeskDataStore.edit { prefs ->
+            val list = decodeSignatures(prefs[Keys.SAVED_SIGNATURES_JSON])
+                .filterNot { it.id == signatureId }
+            prefs[Keys.SAVED_SIGNATURES_JSON] = encodeSignatures(list)
+        }
+    }
+
+    suspend fun configureAppLock(enabled: Boolean, newPin: String?, useBiometric: Boolean) {
+        context.nexoDeskDataStore.edit { prefs ->
+            prefs[Keys.APP_LOCK_ENABLED] = enabled
+            prefs[Keys.USE_BIOMETRIC_UNLOCK] = useBiometric
+            if (!newPin.isNullOrBlank()) {
+                prefs[Keys.APP_LOCK_PIN_HASH] = hashPin(newPin.trim())
+            } else if (!enabled) {
+                prefs[Keys.APP_LOCK_PIN_HASH] = ""
+            }
+        }
+    }
+
+    companion object {
+        fun hashPin(pin: String): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(("nexodesk_lock_v1:${pin.trim()}").toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        fun verifyPin(pin: String, storedHash: String): Boolean {
+            if (storedHash.isBlank()) return false
+            return hashPin(pin) == storedHash
+        }
+
+        private fun encodeStringList(items: List<String>): String {
+            val arr = JSONArray()
+            items.forEach { arr.put(it) }
+            return arr.toString()
+        }
+
+        private fun decodeStringList(raw: String?): List<String> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+            }.getOrDefault(emptyList())
+        }
+
+        private fun encodeSignatures(items: List<SavedSignature>): String {
+            val arr = JSONArray()
+            items.forEach { sig ->
+                val strokesArr = JSONArray()
+                sig.strokes.forEach { stroke ->
+                    val ptsArr = JSONArray()
+                    stroke.forEach { (x, y) ->
+                        ptsArr.put(JSONArray().put(x.toDouble()).put(y.toDouble()))
+                    }
+                    strokesArr.put(ptsArr)
+                }
+                arr.put(
+                    JSONObject()
+                        .put("id", sig.id)
+                        .put("name", sig.name)
+                        .put("colorArgb", sig.colorArgb)
+                        .put("strokes", strokesArr)
+                )
+            }
+            return arr.toString()
+        }
+
+        private fun decodeSignatures(raw: String?): List<SavedSignature> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                val out = mutableListOf<SavedSignature>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val strokesArr = obj.optJSONArray("strokes") ?: continue
+                    val strokes = mutableListOf<List<Pair<Float, Float>>>()
+                    for (s in 0 until strokesArr.length()) {
+                        val ptsArr = strokesArr.optJSONArray(s) ?: continue
+                        val pts = mutableListOf<Pair<Float, Float>>()
+                        for (p in 0 until ptsArr.length()) {
+                            val pt = ptsArr.optJSONArray(p) ?: continue
+                            pts.add(pt.optDouble(0, 0.0).toFloat() to pt.optDouble(1, 0.0).toFloat())
+                        }
+                        if (pts.size >= 2) strokes.add(pts)
+                    }
+                    if (strokes.isNotEmpty()) {
+                        out.add(
+                            SavedSignature(
+                                id = obj.optString("id"),
+                                name = obj.optString("name", "Firma"),
+                                strokes = strokes,
+                                colorArgb = obj.optInt("colorArgb", android.graphics.Color.BLACK)
+                            )
+                        )
+                    }
+                }
+                out
+            }.getOrDefault(emptyList())
+        }
     }
 }

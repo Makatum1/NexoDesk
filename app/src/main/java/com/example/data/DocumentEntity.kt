@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.model.DocumentFormat
 import com.example.model.OfficeModule
 import kotlinx.coroutines.flow.Flow
@@ -25,7 +27,10 @@ data class DocumentEntity(
     val sizeBytes: Long,
     val lastModified: Long,
     val isFavorite: Boolean = false,
-    val previewSnippet: String = ""
+    val previewSnippet: String = "",
+    val folderName: String = "",
+    val isTrashed: Boolean = false,
+    val trashedAt: Long? = null
 ) {
     val format: DocumentFormat
         get() = DocumentFormat.fromExtension(formatExtension)
@@ -51,11 +56,26 @@ interface DocumentDao {
     @Query("UPDATE documents SET isFavorite = :favorite WHERE id = :id")
     suspend fun setFavorite(id: String, favorite: Boolean)
 
+    @Query("UPDATE documents SET folderName = :folderName, lastModified = :now WHERE id = :id")
+    suspend fun setFolder(id: String, folderName: String, now: Long)
+
+    @Query("UPDATE documents SET folderName = '' WHERE folderName = :folderName")
+    suspend fun clearFolderName(folderName: String)
+
+    @Query("UPDATE documents SET isTrashed = 1, trashedAt = :now WHERE id = :id")
+    suspend fun moveToTrash(id: String, now: Long)
+
+    @Query("UPDATE documents SET isTrashed = 0, trashedAt = NULL WHERE id = :id")
+    suspend fun restoreFromTrash(id: String)
+
+    @Query("SELECT * FROM documents WHERE isTrashed = 1")
+    suspend fun getTrashed(): List<DocumentEntity>
+
     @Query("DELETE FROM documents WHERE id = :id")
     suspend fun deleteById(id: String)
 }
 
-@Database(entities = [DocumentEntity::class], version = 1, exportSchema = false)
+@Database(entities = [DocumentEntity::class], version = 2, exportSchema = false)
 abstract class NexoDeskDatabase : RoomDatabase() {
     abstract fun documentDao(): DocumentDao
 
@@ -63,13 +83,24 @@ abstract class NexoDeskDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: NexoDeskDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE documents ADD COLUMN folderName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE documents ADD COLUMN isTrashed INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE documents ADD COLUMN trashedAt INTEGER")
+            }
+        }
+
         fun getInstance(context: Context): NexoDeskDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     NexoDeskDatabase::class.java,
                     "nexodesk_documents.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

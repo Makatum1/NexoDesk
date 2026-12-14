@@ -13,6 +13,12 @@ import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import android.media.ExifInterface
 import android.net.Uri
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -164,55 +170,132 @@ object ScannerEngine {
 
     /**
      * Genera un archivo PDF multipágina con todas las páginas escaneadas ya recortadas y mejoradas.
+     * Si makeSearchableWithOcr = true, incrusta una capa invisible de texto OCR en cada página.
      */
     suspend fun exportScannedPagesToPdf(
+        context: Context,
         pages: List<ScannedPage>,
         outputFile: File,
+        makeSearchableWithOcr: Boolean = false,
         onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
     ): File = withContext(Dispatchers.IO) {
-        val pdfDoc = PdfDocument()
-        try {
-            pages.forEachIndexed { index, scannedPage ->
-                onProgress(index + 1, pages.size)
-                val bitmap = renderProcessedPage(scannedPage, maxDimension = 1800) ?: return@forEachIndexed
-                try {
-                    val isLandscape = bitmap.width > bitmap.height
-                    val pageWidth = if (isLandscape) 842 else 595
-                    val pageHeight = if (isLandscape) 595 else 842
-                    val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, index + 1).create()
-                    val pdfPage = pdfDoc.startPage(pageInfo)
-                    val canvas = pdfPage.canvas
-                    canvas.drawColor(AndroidColor.WHITE)
+        if (!makeSearchableWithOcr) {
+            val pdfDoc = PdfDocument()
+            try {
+                pages.forEachIndexed { index, scannedPage ->
+                    onProgress(index + 1, pages.size)
+                    val bitmap = renderProcessedPage(scannedPage, maxDimension = 1800) ?: return@forEachIndexed
+                    try {
+                        val isLandscape = bitmap.width > bitmap.height
+                        val pageWidth = if (isLandscape) 842 else 595
+                        val pageHeight = if (isLandscape) 595 else 842
+                        val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, index + 1).create()
+                        val pdfPage = pdfDoc.startPage(pageInfo)
+                        val canvas = pdfPage.canvas
+                        canvas.drawColor(AndroidColor.WHITE)
 
-                    val margin = 16f
-                    val availW = pageWidth - margin * 2f
-                    val availH = pageHeight - margin * 2f
-                    val scale = min(availW / bitmap.width.toFloat(), availH / bitmap.height.toFloat())
-                    val drawW = bitmap.width * scale
-                    val drawH = bitmap.height * scale
-                    val left = (pageWidth - drawW) / 2f
-                    val top = (pageHeight - drawH) / 2f
+                        val margin = 16f
+                        val availW = pageWidth - margin * 2f
+                        val availH = pageHeight - margin * 2f
+                        val scale = min(availW / bitmap.width.toFloat(), availH / bitmap.height.toFloat())
+                        val drawW = bitmap.width * scale
+                        val drawH = bitmap.height * scale
+                        val left = (pageWidth - drawW) / 2f
+                        val top = (pageHeight - drawH) / 2f
 
-                    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                    canvas.drawBitmap(
-                        bitmap,
-                        null,
-                        RectF(left, top, left + drawW, top + drawH),
-                        paint
-                    )
-                    pdfDoc.finishPage(pdfPage)
-                } finally {
-                    if (!bitmap.isRecycled) bitmap.recycle()
+                        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                        canvas.drawBitmap(
+                            bitmap,
+                            null,
+                            RectF(left, top, left + drawW, top + drawH),
+                            paint
+                        )
+                        pdfDoc.finishPage(pdfPage)
+                    } finally {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                    }
                 }
+                outputFile.parentFile?.mkdirs()
+                FileOutputStream(outputFile).use { fos ->
+                    pdfDoc.writeTo(fos)
+                }
+                outputFile
+            } finally {
+                pdfDoc.close()
             }
-            outputFile.parentFile?.mkdirs()
-            FileOutputStream(outputFile).use { fos ->
-                pdfDoc.writeTo(fos)
+        } else {
+            PdfToDocxConverter.ensureInitialized(context)
+            val pdDoc = PDDocument(MemoryUsageSetting.setupTempFileOnly())
+            try {
+                pages.forEachIndexed { index, scannedPage ->
+                    onProgress(index + 1, pages.size)
+                    val bitmap = renderProcessedPage(scannedPage, maxDimension = 1800) ?: return@forEachIndexed
+                    try {
+                        val isLandscape = bitmap.width > bitmap.height
+                        val pageRect = if (isLandscape) {
+                            PDRectangle(PDRectangle.A4.height, PDRectangle.A4.width)
+                        } else {
+                            PDRectangle.A4
+                        }
+                        val page = PDPage(pageRect)
+                        pdDoc.addPage(page)
+
+                        val margin = 16f
+                        val availW = pageRect.width - margin * 2f
+                        val availH = pageRect.height - margin * 2f
+                        val scale = min(availW / bitmap.width.toFloat(), availH / bitmap.height.toFloat())
+                        val drawW = bitmap.width * scale
+                        val drawH = bitmap.height * scale
+                        val drawX = (pageRect.width - drawW) / 2f
+                        val drawY = (pageRect.height - drawH) / 2f
+
+                        val pdImg = JPEGFactory.createFromImage(pdDoc, bitmap, 0.88f)
+                        val ocr = OcrTextHelper.recognizeBitmapWithLines(bitmap)
+                        PDPageContentStream(pdDoc, page).use { cs ->
+                            cs.drawImage(pdImg, drawX, drawY, drawW, drawH)
+                            if (ocr.lines.isNotEmpty()) {
+                                PdfToolboxEngine.drawInvisibleOcrLayerOnImageRect(
+                                    cs = cs,
+                                    lines = ocr.lines,
+                                    imgX = drawX,
+                                    imgY = drawY,
+                                    imgW = drawW,
+                                    imgH = drawH
+                                )
+                            }
+                        }
+                    } finally {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                    }
+                }
+                outputFile.parentFile?.mkdirs()
+                pdDoc.save(outputFile)
+                outputFile
+            } finally {
+                pdDoc.close()
             }
-            outputFile
-        } finally {
-            pdfDoc.close()
         }
+    }
+
+    /**
+     * Extrae texto OCR rápido de una o varias páginas escaneadas para copiar al portapapeles.
+     */
+    suspend fun extractOcrText(pages: List<ScannedPage>): String = withContext(Dispatchers.IO) {
+        val sb = StringBuilder()
+        pages.forEachIndexed { idx, scannedPage ->
+            val bmp = renderProcessedPage(scannedPage, maxDimension = 1600) ?: return@forEachIndexed
+            try {
+                val out = OcrTextHelper.recognizeBitmapWithLines(bmp)
+                if (out.fullText.isNotBlank()) {
+                    if (sb.isNotEmpty()) sb.append("\n\n")
+                    if (pages.size > 1) sb.append("--- Página ${idx + 1} ---\n")
+                    sb.append(out.fullText)
+                }
+            } finally {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }
+        sb.toString().trim()
     }
 
     private fun decodeSampledBitmap(file: File, maxDimension: Int): Bitmap? {
