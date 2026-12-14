@@ -7,7 +7,15 @@ import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import com.example.engine.CalcCodec
 import com.example.engine.ImpressCodec
+import com.example.engine.PdfCompressionLevel
+import com.example.engine.PdfCompressionStats
 import com.example.engine.PdfExporter
+import com.example.engine.PdfInkAnnotation
+import com.example.engine.PdfPageSpec
+import com.example.engine.PdfSplitMode
+import com.example.engine.PdfTextStampAnnotation
+import com.example.engine.PdfToolboxEngine
+import com.example.engine.PdfWatermarkOptions
 import com.example.engine.ScannedPage
 import com.example.engine.ScannerEngine
 import com.example.engine.WriterCodec
@@ -433,6 +441,198 @@ class DocumentRepository(
         runCatching { File(entity.filePath).delete() }
         dao.deleteById(entity.id)
     }
+
+    private fun allocatePdfTarget(title: String, defaultTitle: String): Triple<String, String, File> {
+        val id = UUID.randomUUID().toString()
+        val safeTitle = title.trim().ifEmpty { defaultTitle }
+        val fileName = "${sanitizeFileName(safeTitle)}_${id.take(6)}.pdf"
+        return Triple(id, safeTitle, File(docsDir, fileName))
+    }
+
+    private suspend fun upsertNewPdfEntity(
+        id: String,
+        title: String,
+        destFile: File,
+        snippet: String = probePdfSnippet(destFile)
+    ): DocumentEntity {
+        val entity = DocumentEntity(
+            id = id,
+            title = title,
+            fileName = destFile.name,
+            filePath = destFile.absolutePath,
+            formatExtension = DocumentFormat.PDF.extension,
+            moduleName = OfficeModule.WRITER.name,
+            sizeBytes = destFile.length(),
+            lastModified = System.currentTimeMillis(),
+            isFavorite = false,
+            previewSnippet = snippet
+        )
+        dao.upsert(entity)
+        return entity
+    }
+
+    suspend fun mergePdfDocuments(
+        sources: List<DocumentEntity>,
+        outputTitle: String,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
+    ): DocumentEntity = withContext(Dispatchers.IO) {
+        val (id, safeTitle, destFile) = allocatePdfTarget(outputTitle, "PDF_Unido")
+        val totalPages = PdfToolboxEngine.mergePdfs(
+            context = context,
+            sourceFiles = sources.map { File(it.filePath) },
+            outputFile = destFile,
+            onProgress = onProgress
+        ).getOrThrow()
+
+        val pageLabel = if (totalPages == 1) "1 página" else "$totalPages páginas"
+        upsertNewPdfEntity(id, safeTitle, destFile, "Documento PDF unido • $pageLabel")
+    }
+
+    suspend fun splitPdfDocument(
+        source: DocumentEntity,
+        mode: PdfSplitMode,
+        outputBaseTitle: String,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
+    ): List<DocumentEntity> = withContext(Dispatchers.IO) {
+        val tempDir = File(exportsDir, "split_${UUID.randomUUID().toString().take(8)}").apply { mkdirs() }
+        try {
+            val items = PdfToolboxEngine.splitPdf(
+                context = context,
+                sourceFile = File(source.filePath),
+                mode = mode,
+                outputDir = tempDir,
+                baseTitle = outputBaseTitle.trim().ifEmpty { source.title },
+                onProgress = onProgress
+            ).getOrThrow()
+
+            items.map { item ->
+                val (id, safeTitle, destFile) = allocatePdfTarget(item.title, source.title)
+                item.file.copyTo(destFile, overwrite = true)
+                upsertNewPdfEntity(id, safeTitle, destFile, "Documento PDF • ${item.rangeLabel} (${item.pageCount} pág.)")
+            }
+        } finally {
+            runCatching { tempDir.deleteRecursively() }
+        }
+    }
+
+    suspend fun organizePdfDocument(
+        source: DocumentEntity,
+        pageSpecs: List<PdfPageSpec>,
+        overwriteExisting: Boolean,
+        newTitle: String? = null
+    ): DocumentEntity = withContext(Dispatchers.IO) {
+        if (overwriteExisting) {
+            val targetFile = File(source.filePath)
+            val totalPages = PdfToolboxEngine.organizePdfPages(context, pageSpecs, targetFile).getOrThrow()
+            val updated = source.copy(
+                sizeBytes = targetFile.length(),
+                lastModified = System.currentTimeMillis(),
+                previewSnippet = probePdfSnippet(targetFile).ifBlank { "Documento PDF • $totalPages páginas" }
+            )
+            dao.upsert(updated)
+            updated
+        } else {
+            val (id, safeTitle, destFile) = allocatePdfTarget(newTitle.orEmpty(), "${source.title} (organizado)")
+            PdfToolboxEngine.organizePdfPages(context, pageSpecs, destFile).getOrThrow()
+            upsertNewPdfEntity(id, safeTitle, destFile)
+        }
+    }
+
+    suspend fun annotateOrMarkPdfDocument(
+        source: DocumentEntity,
+        inkStrokes: List<PdfInkAnnotation>,
+        textStamps: List<PdfTextStampAnnotation>,
+        watermark: PdfWatermarkOptions?,
+        overwriteExisting: Boolean,
+        newTitle: String? = null
+    ): DocumentEntity = withContext(Dispatchers.IO) {
+        if (overwriteExisting) {
+            val targetFile = File(source.filePath)
+            PdfToolboxEngine.applyAnnotationsAndMarks(
+                context = context,
+                sourceFile = targetFile,
+                inkStrokes = inkStrokes,
+                textStamps = textStamps,
+                watermark = watermark,
+                outputFile = targetFile
+            ).getOrThrow()
+            val updated = source.copy(
+                sizeBytes = targetFile.length(),
+                lastModified = System.currentTimeMillis(),
+                previewSnippet = probePdfSnippet(targetFile)
+            )
+            dao.upsert(updated)
+            updated
+        } else {
+            val (id, safeTitle, destFile) = allocatePdfTarget(newTitle.orEmpty(), "${source.title} (anotado)")
+            PdfToolboxEngine.applyAnnotationsAndMarks(
+                context = context,
+                sourceFile = File(source.filePath),
+                inkStrokes = inkStrokes,
+                textStamps = textStamps,
+                watermark = watermark,
+                outputFile = destFile
+            ).getOrThrow()
+            upsertNewPdfEntity(id, safeTitle, destFile)
+        }
+    }
+
+    suspend fun compressPdfDocument(
+        source: DocumentEntity,
+        level: PdfCompressionLevel,
+        outputTitle: String
+    ): Pair<DocumentEntity, PdfCompressionStats> = withContext(Dispatchers.IO) {
+        val (id, safeTitle, destFile) = allocatePdfTarget(outputTitle, "${source.title} (comprimido)")
+        val stats = PdfToolboxEngine.compressPdf(
+            context = context,
+            sourceFile = File(source.filePath),
+            level = level,
+            outputFile = destFile
+        ).getOrThrow()
+        upsertNewPdfEntity(id, safeTitle, destFile) to stats
+    }
+
+    suspend fun protectPdfDocument(
+        source: DocumentEntity,
+        password: String,
+        allowPrinting: Boolean,
+        allowCopying: Boolean,
+        outputTitle: String
+    ): DocumentEntity = withContext(Dispatchers.IO) {
+        val (id, safeTitle, destFile) = allocatePdfTarget(outputTitle, "${source.title} (protegido)")
+        PdfToolboxEngine.protectPdf(
+            context = context,
+            sourceFile = File(source.filePath),
+            userPassword = password,
+            allowPrinting = allowPrinting,
+            allowCopying = allowCopying,
+            outputFile = destFile
+        ).getOrThrow()
+        upsertNewPdfEntity(id, safeTitle, destFile, "Documento PDF protegido con contraseña")
+    }
+
+    suspend fun unlockPdfDocument(
+        source: DocumentEntity,
+        password: String,
+        outputTitle: String
+    ): DocumentEntity = withContext(Dispatchers.IO) {
+        val (id, safeTitle, destFile) = allocatePdfTarget(outputTitle, "${source.title} (desbloqueado)")
+        PdfToolboxEngine.unlockPdf(
+            context = context,
+            sourceFile = File(source.filePath),
+            password = password,
+            outputFile = destFile
+        ).getOrThrow()
+        upsertNewPdfEntity(id, safeTitle, destFile)
+    }
+
+    suspend fun saveOfficeDocumentAsPdfInLibrary(source: DocumentEntity): DocumentEntity =
+        withContext(Dispatchers.IO) {
+            val exported = exportPdfFile(source)
+            val (id, safeTitle, destFile) = allocatePdfTarget(source.title, "Documento")
+            exported.copyTo(destFile, overwrite = true)
+            upsertNewPdfEntity(id, safeTitle, destFile)
+        }
 
     private fun resolveDisplayName(uri: Uri): String? {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->

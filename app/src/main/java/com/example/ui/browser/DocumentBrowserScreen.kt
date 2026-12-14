@@ -39,9 +39,11 @@ import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
@@ -144,6 +146,9 @@ fun DocumentBrowserScreen(
     onCreateDocument: (OfficeModule, String, DocumentFormat) -> Unit,
     onOpenFromDevice: () -> Unit,
     onOpenScanner: () -> Unit,
+    onOpenPdfTools: (DocumentEntity?) -> Unit,
+    onOpenPdfOrganizer: (DocumentEntity) -> Unit,
+    onOpenPdfAnnotate: (DocumentEntity) -> Unit,
     onOpenTemplates: () -> Unit,
     onOpenSettings: () -> Unit,
     onToggleFavorite: (DocumentEntity) -> Unit,
@@ -255,6 +260,16 @@ fun DocumentBrowserScreen(
                     onClick = {
                         scope.launch { drawerState.close() }
                         onOpenScanner()
+                    }
+                )
+                DrawerNavItem(
+                    label = "Centro PDF (Unir / Dividir)",
+                    icon = Icons.Filled.PictureAsPdf,
+                    iconTint = PdfRed,
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        onOpenPdfTools(null)
                     }
                 )
                 DrawerNavItem(
@@ -431,6 +446,16 @@ fun DocumentBrowserScreen(
                                 }
                             )
                             SpeedDialActionPill(
+                                label = "Herramientas PDF",
+                                icon = Icons.Filled.PictureAsPdf,
+                                color = PdfRed,
+                                testTag = "fab_open_pdf_tools",
+                                onClick = {
+                                    fabExpanded = false
+                                    onOpenPdfTools(null)
+                                }
+                            )
+                            SpeedDialActionPill(
                                 label = "Nueva presentación",
                                 icon = Icons.Filled.Slideshow,
                                 color = ImpressAmber,
@@ -564,6 +589,7 @@ fun DocumentBrowserScreen(
                         onNewCalc = { createModuleDialog = OfficeModule.CALC },
                         onNewImpress = { createModuleDialog = OfficeModule.IMPRESS },
                         onScanner = onOpenScanner,
+                        onPdfTools = { onOpenPdfTools(null) },
                         onTemplates = onOpenTemplates
                     )
 
@@ -594,6 +620,9 @@ fun DocumentBrowserScreen(
                                     onRename = { renameTarget = doc },
                                     onDuplicate = { onDuplicateDocument(doc) },
                                     onConvert = { onConvertFormat(doc, doc.format.counterpartFormat()) },
+                                    onOpenPdfTools = { onOpenPdfTools(doc) },
+                                    onOpenPdfOrganizer = { onOpenPdfOrganizer(doc) },
+                                    onOpenPdfAnnotate = { onOpenPdfAnnotate(doc) },
                                     onExportFile = { onExportDocument(doc, false) },
                                     onExportPdf = { onExportDocument(doc, true) },
                                     onShare = { onShareDocument(doc, false) },
@@ -621,6 +650,9 @@ fun DocumentBrowserScreen(
                                     onRename = { renameTarget = doc },
                                     onDuplicate = { onDuplicateDocument(doc) },
                                     onConvert = { onConvertFormat(doc, doc.format.counterpartFormat()) },
+                                    onOpenPdfTools = { onOpenPdfTools(doc) },
+                                    onOpenPdfOrganizer = { onOpenPdfOrganizer(doc) },
+                                    onOpenPdfAnnotate = { onOpenPdfAnnotate(doc) },
                                     onExportFile = { onExportDocument(doc, false) },
                                     onExportPdf = { onExportDocument(doc, true) },
                                     onShare = { onShareDocument(doc, false) },
@@ -777,6 +809,7 @@ private fun QuickActionsStrip(
     onNewCalc: () -> Unit,
     onNewImpress: () -> Unit,
     onScanner: () -> Unit,
+    onPdfTools: () -> Unit,
     onTemplates: () -> Unit
 ) {
     Row(
@@ -786,6 +819,7 @@ private fun QuickActionsStrip(
             .padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        QuickTile("Centro PDF", Icons.Filled.PictureAsPdf, PdfRed, "quick_pdf_tools", onPdfTools)
         QuickTile("Escáner", Icons.Filled.DocumentScanner, ScannerTeal, "quick_scanner", onScanner)
         QuickTile("Texto", Icons.Filled.Description, WriterBlue, "quick_new_writer", onNewWriter)
         QuickTile("Cálculo", Icons.Filled.TableChart, CalcGreen, "quick_new_calc", onNewCalc)
@@ -871,6 +905,9 @@ private fun DocumentGridCard(
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
     onConvert: () -> Unit,
+    onOpenPdfTools: () -> Unit,
+    onOpenPdfOrganizer: () -> Unit,
+    onOpenPdfAnnotate: () -> Unit,
     onExportFile: () -> Unit,
     onExportPdf: () -> Unit,
     onShare: () -> Unit,
@@ -989,6 +1026,9 @@ private fun DocumentGridCard(
                         onRename = onRename,
                         onDuplicate = onDuplicate,
                         onConvert = onConvert,
+                        onOpenPdfTools = onOpenPdfTools,
+                        onOpenPdfOrganizer = onOpenPdfOrganizer,
+                        onOpenPdfAnnotate = onOpenPdfAnnotate,
                         onExportFile = onExportFile,
                         onExportPdf = onExportPdf,
                         onShare = onShare,
@@ -1009,6 +1049,9 @@ private fun DocumentListRow(
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
     onConvert: () -> Unit,
+    onOpenPdfTools: () -> Unit,
+    onOpenPdfOrganizer: () -> Unit,
+    onOpenPdfAnnotate: () -> Unit,
     onExportFile: () -> Unit,
     onExportPdf: () -> Unit,
     onShare: () -> Unit,
@@ -1086,6 +1129,9 @@ private fun DocumentListRow(
                     onRename = onRename,
                     onDuplicate = onDuplicate,
                     onConvert = onConvert,
+                    onOpenPdfTools = onOpenPdfTools,
+                    onOpenPdfOrganizer = onOpenPdfOrganizer,
+                    onOpenPdfAnnotate = onOpenPdfAnnotate,
                     onExportFile = onExportFile,
                     onExportPdf = onExportPdf,
                     onShare = onShare,
@@ -1105,6 +1151,9 @@ private fun DocumentOverflowMenu(
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
     onConvert: () -> Unit,
+    onOpenPdfTools: () -> Unit,
+    onOpenPdfOrganizer: () -> Unit,
+    onOpenPdfAnnotate: () -> Unit,
     onExportFile: () -> Unit,
     onExportPdf: () -> Unit,
     onShare: () -> Unit,
@@ -1116,10 +1165,26 @@ private fun DocumentOverflowMenu(
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         if (isPdf) {
             DropdownMenuItem(
+                text = { Text("Organizar páginas", fontWeight = FontWeight.SemiBold, color = PdfRed) },
+                leadingIcon = { Icon(Icons.Filled.GridView, null, tint = PdfRed) },
+                onClick = { onDismiss(); onOpenPdfOrganizer() }
+            )
+            DropdownMenuItem(
+                text = { Text("Unir / Dividir / Herramientas", color = PdfRed) },
+                leadingIcon = { Icon(Icons.Filled.ContentCut, null, tint = PdfRed) },
+                onClick = { onDismiss(); onOpenPdfTools() }
+            )
+            DropdownMenuItem(
+                text = { Text("Firmar / Anotar PDF", color = PdfRed) },
+                leadingIcon = { Icon(Icons.Filled.Draw, null, tint = PdfRed) },
+                onClick = { onDismiss(); onOpenPdfAnnotate() }
+            )
+            DropdownMenuItem(
                 text = { Text("Exportar a DOCX", fontWeight = FontWeight.SemiBold, color = WriterBlue) },
                 leadingIcon = { Icon(Icons.Filled.Description, null, tint = WriterBlue) },
                 onClick = { onDismiss(); onConvert() }
             )
+            HorizontalDivider()
         }
         DropdownMenuItem(
             text = { Text("Renombrar") },

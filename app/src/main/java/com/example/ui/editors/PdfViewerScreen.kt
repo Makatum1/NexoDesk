@@ -8,8 +8,12 @@ import android.os.ParcelFileDescriptor
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -30,29 +35,44 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.CallMerge
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Compress
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.StayCurrentLandscape
 import androidx.compose.material.icons.filled.StayCurrentPortrait
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,6 +87,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -76,6 +97,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -85,20 +107,34 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.DocumentEntity
+import com.example.engine.PdfCompressionLevel
 import com.example.engine.PdfErrorKind
+import com.example.engine.PdfInkAnnotation
+import com.example.engine.PdfSplitMode
+import com.example.engine.PdfTextStampAnnotation
 import com.example.engine.PdfToDocxConverter
+import com.example.engine.PdfWatermarkOptions
 import com.example.model.OfficeModule
 import com.example.ui.components.NotebookbarRibbon
 import com.example.ui.components.OfficeStatusBarWithZoom
@@ -106,6 +142,13 @@ import com.example.ui.components.OfficeToolbarButton
 import com.example.ui.components.RenameDocumentDialog
 import com.example.ui.components.RibbonActionButton
 import com.example.ui.components.RibbonGroup
+import com.example.ui.pdf.AddPdfTextOrStampDialog
+import com.example.ui.pdf.CompressPdfDialog
+import com.example.ui.pdf.MergePdfsDialog
+import com.example.ui.pdf.ProtectPdfDialog
+import com.example.ui.pdf.SplitPdfDialog
+import com.example.ui.pdf.UnlockPdfDialog
+import com.example.ui.pdf.WatermarkPdfDialog
 import com.example.ui.theme.CalcGreen
 import com.example.ui.theme.CanvasBackdropDark
 import com.example.ui.theme.CanvasBackdropLight
@@ -126,7 +169,14 @@ private enum class PdfViewOrientation(val spanishLabel: String) {
     HORIZONTAL("Horizontal")
 }
 
-private val PDF_RIBBON_TABS = listOf("Archivo", "Ver")
+private enum class PdfAnnotationTool {
+    NONE,
+    PEN,
+    HIGHLIGHTER,
+    TEXT_STAMP_PLACE
+}
+
+private val PDF_RIBBON_TABS = listOf("Archivo", "Ver", "Organizar", "Anotar")
 
 private data class PdfSearchMatch(
     val pageIndex: Int,
@@ -148,16 +198,32 @@ private data class PdfDocumentHandle(
 fun PdfViewerScreen(
     entity: DocumentEntity,
     pdfFile: File,
+    availablePdfs: List<DocumentEntity>,
+    startInAnnotateMode: Boolean = false,
     isDarkTheme: Boolean,
     conversionState: PdfConversionUiState,
     onBack: () -> Unit,
     onSwitchModule: (OfficeModule) -> Unit,
     onOpenFromDevice: () -> Unit,
+    onImportPdfFromDevice: (onImported: (DocumentEntity) -> Unit) -> Unit,
     onRename: (String) -> Unit,
     onToggleTheme: () -> Unit,
     onExportToDocx: () -> Unit,
     onRetryExportToDocx: () -> Unit,
     onDismissConversionError: () -> Unit,
+    onOpenOrganizer: () -> Unit,
+    onMergePdfs: (sources: List<DocumentEntity>, outputTitle: String) -> Unit,
+    onSplitPdf: (mode: PdfSplitMode, outputBaseTitle: String) -> Unit,
+    onSaveAnnotations: (
+        inkStrokes: List<PdfInkAnnotation>,
+        textStamps: List<PdfTextStampAnnotation>,
+        watermark: PdfWatermarkOptions?,
+        overwriteExisting: Boolean,
+        newTitle: String?
+    ) -> Unit,
+    onCompressPdf: (level: PdfCompressionLevel, outputTitle: String) -> Unit,
+    onProtectPdf: (password: String, allowPrinting: Boolean, allowCopying: Boolean, outputTitle: String) -> Unit,
+    onUnlockPdf: (password: String, outputTitle: String) -> Unit,
     onSaveAs: () -> Unit,
     onShare: () -> Unit
 ) {
@@ -167,13 +233,35 @@ fun PdfViewerScreen(
     val scope = rememberCoroutineScope()
     val renderMutex = remember { Mutex() }
 
-    var selectedRibbonTab by remember { mutableIntStateOf(0) }
+    var selectedRibbonTab by remember(entity.id, startInAnnotateMode) {
+        mutableIntStateOf(if (startInAnnotateMode) 3 else 0)
+    }
     var orientation by remember { mutableStateOf(PdfViewOrientation.VERTICAL) }
     var zoomPercent by remember { mutableFloatStateOf(100f) }
 
     var showViewMenu by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+
+    // Diálogos Adobe PDF
+    var showMergeDialog by remember { mutableStateOf(false) }
+    var showSplitDialog by remember { mutableStateOf(false) }
+    var showWatermarkDialog by remember { mutableStateOf(false) }
+    var showCompressDialog by remember { mutableStateOf(false) }
+    var showProtectDialog by remember { mutableStateOf(false) }
+    var showUnlockDialog by remember { mutableStateOf(false) }
+    var showTextStampDialog by remember { mutableStateOf(false) }
+    var showSaveAnnotationsDialog by remember { mutableStateOf(false) }
+
+    // Estado de anotaciones / firma
+    var activeTool by remember(entity.id, startInAnnotateMode) {
+        mutableStateOf(if (startInAnnotateMode) PdfAnnotationTool.PEN else PdfAnnotationTool.NONE)
+    }
+    var activeInkColor by remember { mutableIntStateOf(android.graphics.Color.rgb(211, 47, 47)) }
+    val inkStrokes = remember(entity.id, entity.lastModified) { mutableStateListOf<PdfInkAnnotation>() }
+    val textStamps = remember(entity.id, entity.lastModified) { mutableStateListOf<PdfTextStampAnnotation>() }
+    val annotationHistory = remember(entity.id, entity.lastModified) { mutableStateListOf<Boolean>() } // true=ink, false=stamp
+    var pendingStampDraft by remember { mutableStateOf<Triple<String, Boolean, Int>?>(null) }
 
     // Estado del lector PDF
     var reloadNonce by remember { mutableIntStateOf(0) }
@@ -192,9 +280,10 @@ fun PdfViewerScreen(
     val horizontalListState = rememberLazyListState()
 
     // Abrir PdfRenderer en Dispatchers.IO y cerrarlo automáticamente al salir
-    LaunchedEffect(pdfFile.absolutePath, reloadNonce) {
+    LaunchedEffect(pdfFile.absolutePath, entity.lastModified, reloadNonce) {
         isLoadingPdf = true
         loadError = null
+        pageTexts = null
         pdfHandle?.closeQuietly()
         pdfHandle = null
 
@@ -380,6 +469,26 @@ fun PdfViewerScreen(
                     }
 
                     OfficeToolbarButton(
+                        icon = Icons.Filled.GridView,
+                        contentDescription = "Organizar páginas",
+                        accentColor = PdfRed,
+                        testTag = "pdf_quick_organize_btn",
+                        onClick = onOpenOrganizer
+                    )
+
+                    OfficeToolbarButton(
+                        icon = Icons.Filled.Draw,
+                        contentDescription = "Firmar y anotar",
+                        accentColor = PdfRed,
+                        active = selectedRibbonTab == 3 && activeTool != PdfAnnotationTool.NONE,
+                        testTag = "pdf_quick_annotate_btn",
+                        onClick = {
+                            selectedRibbonTab = 3
+                            activeTool = if (activeTool == PdfAnnotationTool.NONE) PdfAnnotationTool.PEN else PdfAnnotationTool.NONE
+                        }
+                    )
+
+                    OfficeToolbarButton(
                         icon = Icons.Filled.Search,
                         contentDescription = "Buscar en PDF",
                         accentColor = PdfRed,
@@ -455,6 +564,42 @@ fun PdfViewerScreen(
                             expanded = showOverflowMenu,
                             onDismissRequest = { showOverflowMenu = false }
                         ) {
+                            DropdownMenuItem(
+                                text = { Text("Organizar páginas", fontWeight = FontWeight.SemiBold, color = PdfRed) },
+                                leadingIcon = { Icon(Icons.Filled.GridView, null, tint = PdfRed) },
+                                onClick = { showOverflowMenu = false; onOpenOrganizer() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Dividir / Extraer páginas") },
+                                leadingIcon = { Icon(Icons.Filled.ContentCut, null, tint = PdfRed) },
+                                onClick = { showOverflowMenu = false; showSplitDialog = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Unir con otros PDFs") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.CallMerge, null, tint = PdfRed) },
+                                onClick = { showOverflowMenu = false; showMergeDialog = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Marca de agua y numerar") },
+                                leadingIcon = { Icon(Icons.Filled.WaterDrop, null) },
+                                onClick = { showOverflowMenu = false; showWatermarkDialog = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Comprimir PDF") },
+                                leadingIcon = { Icon(Icons.Filled.Compress, null) },
+                                onClick = { showOverflowMenu = false; showCompressDialog = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Proteger con contraseña") },
+                                leadingIcon = { Icon(Icons.Filled.Lock, null) },
+                                onClick = { showOverflowMenu = false; showProtectDialog = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Desbloquear PDF") },
+                                leadingIcon = { Icon(Icons.Filled.LockOpen, null) },
+                                onClick = { showOverflowMenu = false; showUnlockDialog = true }
+                            )
+                            HorizontalDivider()
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -539,7 +684,7 @@ fun PdfViewerScreen(
             }
         }
 
-        // 2. Cinta Notebookbar de PDF (Archivo / Ver)
+        // 2. Cinta Notebookbar de PDF (Archivo / Ver / Organizar / Anotar)
         NotebookbarRibbon(
             tabs = PDF_RIBBON_TABS,
             selectedTabIndex = selectedRibbonTab,
@@ -551,11 +696,31 @@ fun PdfViewerScreen(
                     RibbonGroup("Conversión") {
                         RibbonActionButton(
                             icon = Icons.Filled.SwapHoriz,
-                            label = "Exportar a DOCX",
+                            label = "A DOCX",
                             accentColor = WriterBlue,
                             active = true,
                             testTag = "pdf_export_docx_btn",
                             onClick = onExportToDocx
+                        )
+                    }
+                    RibbonGroup("Optimizar y Seguridad") {
+                        RibbonActionButton(
+                            icon = Icons.Filled.Compress,
+                            label = "Comprimir",
+                            accentColor = PdfRed,
+                            onClick = { showCompressDialog = true }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.Lock,
+                            label = "Proteger",
+                            accentColor = PdfRed,
+                            onClick = { showProtectDialog = true }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.LockOpen,
+                            label = "Desbloquear",
+                            accentColor = PdfRed,
+                            onClick = { showUnlockDialog = true }
                         )
                     }
                     RibbonGroup("Archivo", showEndDivider = false) {
@@ -621,6 +786,178 @@ fun PdfViewerScreen(
                             accentColor = PdfRed,
                             onClick = { zoomPercent = 100f }
                         )
+                    }
+                }
+
+                2 -> { // ORGANIZAR (Adobe-style)
+                    RibbonGroup("Combinar y Dividir") {
+                        RibbonActionButton(
+                            icon = Icons.Filled.GridView,
+                            label = "Organizar",
+                            accentColor = PdfRed,
+                            active = true,
+                            testTag = "pdf_ribbon_organize_btn",
+                            onClick = onOpenOrganizer
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.ContentCut,
+                            label = "Dividir",
+                            accentColor = PdfRed,
+                            testTag = "pdf_ribbon_split_btn",
+                            onClick = { showSplitDialog = true }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.AutoMirrored.Filled.CallMerge,
+                            label = "Unir PDFs",
+                            accentColor = PdfRed,
+                            testTag = "pdf_ribbon_merge_btn",
+                            onClick = { showMergeDialog = true }
+                        )
+                    }
+                    RibbonGroup("Marcas", showEndDivider = false) {
+                        RibbonActionButton(
+                            icon = Icons.Filled.WaterDrop,
+                            label = "Marca agua",
+                            accentColor = PdfRed,
+                            onClick = { showWatermarkDialog = true }
+                        )
+                    }
+                }
+
+                3 -> { // ANOTAR Y FIRMAR
+                    RibbonGroup("Herramientas") {
+                        RibbonActionButton(
+                            icon = Icons.Filled.PanTool,
+                            label = "Navegar",
+                            accentColor = PdfRed,
+                            active = activeTool == PdfAnnotationTool.NONE,
+                            onClick = { activeTool = PdfAnnotationTool.NONE }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.Draw,
+                            label = "Firmar/Tinta",
+                            accentColor = PdfRed,
+                            active = activeTool == PdfAnnotationTool.PEN,
+                            onClick = {
+                                if (activeInkColor == android.graphics.Color.rgb(250, 204, 21)) {
+                                    activeInkColor = android.graphics.Color.rgb(211, 47, 47)
+                                }
+                                activeTool = PdfAnnotationTool.PEN
+                            }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.Brush,
+                            label = "Resaltar",
+                            accentColor = Color(0xFFCA8A04),
+                            active = activeTool == PdfAnnotationTool.HIGHLIGHTER,
+                            onClick = {
+                                activeInkColor = android.graphics.Color.rgb(250, 204, 21)
+                                activeTool = PdfAnnotationTool.HIGHLIGHTER
+                            }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.TextFields,
+                            label = "Texto/Sello",
+                            accentColor = PdfRed,
+                            active = activeTool == PdfAnnotationTool.TEXT_STAMP_PLACE,
+                            onClick = { showTextStampDialog = true }
+                        )
+                    }
+                    RibbonGroup("Color") {
+                        val palette = listOf(
+                            android.graphics.Color.rgb(211, 47, 47),
+                            android.graphics.Color.rgb(26, 86, 219),
+                            android.graphics.Color.rgb(15, 23, 42),
+                            android.graphics.Color.rgb(22, 163, 74),
+                            android.graphics.Color.rgb(250, 204, 21)
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        ) {
+                            palette.forEach { argb ->
+                                val selected = activeInkColor == argb
+                                Surface(
+                                    onClick = { activeInkColor = argb },
+                                    shape = CircleShape,
+                                    color = Color(argb),
+                                    border = BorderStroke(
+                                        if (selected) 2.5.dp else 1.dp,
+                                        if (selected) Color.White else MaterialTheme.colorScheme.outline
+                                    ),
+                                    shadowElevation = if (selected) 3.dp else 0.dp,
+                                    modifier = Modifier.size(22.dp)
+                                ) {}
+                            }
+                        }
+                    }
+                    RibbonGroup("Guardar", showEndDivider = false) {
+                        RibbonActionButton(
+                            icon = Icons.AutoMirrored.Filled.Undo,
+                            label = "Deshacer",
+                            accentColor = PdfRed,
+                            onClick = {
+                                val lastWasInk = annotationHistory.removeLastOrNull() ?: return@RibbonActionButton
+                                if (lastWasInk) inkStrokes.removeLastOrNull() else textStamps.removeLastOrNull()
+                            }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.DeleteSweep,
+                            label = "Limpiar",
+                            accentColor = PdfRed,
+                            onClick = {
+                                inkStrokes.clear()
+                                textStamps.clear()
+                                annotationHistory.clear()
+                            }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.Save,
+                            label = "Guardar PDF",
+                            accentColor = PdfRed,
+                            active = inkStrokes.isNotEmpty() || textStamps.isNotEmpty(),
+                            onClick = {
+                                if (inkStrokes.isNotEmpty() || textStamps.isNotEmpty()) {
+                                    showSaveAnnotationsDialog = true
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Aviso contextual de modo dibujo / colocación de sello
+        AnimatedVisibility(visible = activeTool != PdfAnnotationTool.NONE) {
+            Surface(
+                color = PdfRed.copy(alpha = 0.10f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = when (activeTool) {
+                            PdfAnnotationTool.PEN -> "Modo Firma/Tinta: dibuja sobre la página"
+                            PdfAnnotationTool.HIGHLIGHTER -> "Modo Resaltador: desliza sobre el texto"
+                            PdfAnnotationTool.TEXT_STAMP_PLACE -> "Toca la página donde colocar «${pendingStampDraft?.first.orEmpty()}»"
+                            PdfAnnotationTool.NONE -> ""
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = PdfRed,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { activeTool = PdfAnnotationTool.NONE },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text("Navegar", color = PdfRed)
                     }
                 }
             }
@@ -788,9 +1125,11 @@ fun PdfViewerScreen(
                         searchMatches.map { it.pageIndex }.toSet()
                     }
 
+                    val scrollEnabled = activeTool == PdfAnnotationTool.NONE || activeTool == PdfAnnotationTool.TEXT_STAMP_PLACE
                     if (orientation == PdfViewOrientation.VERTICAL) {
                         LazyColumn(
                             state = verticalListState,
+                            userScrollEnabled = scrollEnabled,
                             contentPadding = PaddingValues(12.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -805,13 +1144,39 @@ fun PdfViewerScreen(
                                     pageIndex = pageIdx,
                                     totalPages = handle.pageCount,
                                     targetWidth = targetPageWidth,
-                                    isMatched = pageIdx in matchedPageIndices
+                                    isMatched = pageIdx in matchedPageIndices,
+                                    activeTool = activeTool,
+                                    activeInkColor = activeInkColor,
+                                    pageInkStrokes = inkStrokes.filter { it.pageIndex == pageIdx },
+                                    pageTextStamps = textStamps.filter { it.pageIndex == pageIdx },
+                                    onAddInkStroke = { stroke ->
+                                        inkStrokes.add(stroke)
+                                        annotationHistory.add(true)
+                                    },
+                                    onTapPlaceStamp = { fx, fy ->
+                                        pendingStampDraft?.let { (txt, boxed, colorArgb) ->
+                                            textStamps.add(
+                                                PdfTextStampAnnotation(
+                                                    pageIndex = pageIdx,
+                                                    xFraction = fx,
+                                                    yFraction = fy,
+                                                    text = txt,
+                                                    colorArgb = colorArgb,
+                                                    isBoxedStamp = boxed
+                                                )
+                                            )
+                                            annotationHistory.add(false)
+                                            pendingStampDraft = null
+                                            activeTool = PdfAnnotationTool.NONE
+                                        }
+                                    }
                                 )
                             }
                         }
                     } else {
                         LazyRow(
                             state = horizontalListState,
+                            userScrollEnabled = scrollEnabled,
                             contentPadding = PaddingValues(16.dp),
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -826,7 +1191,32 @@ fun PdfViewerScreen(
                                     pageIndex = pageIdx,
                                     totalPages = handle.pageCount,
                                     targetWidth = targetPageWidth.coerceAtMost(availableWidth - 28.dp),
-                                    isMatched = pageIdx in matchedPageIndices
+                                    isMatched = pageIdx in matchedPageIndices,
+                                    activeTool = activeTool,
+                                    activeInkColor = activeInkColor,
+                                    pageInkStrokes = inkStrokes.filter { it.pageIndex == pageIdx },
+                                    pageTextStamps = textStamps.filter { it.pageIndex == pageIdx },
+                                    onAddInkStroke = { stroke ->
+                                        inkStrokes.add(stroke)
+                                        annotationHistory.add(true)
+                                    },
+                                    onTapPlaceStamp = { fx, fy ->
+                                        pendingStampDraft?.let { (txt, boxed, colorArgb) ->
+                                            textStamps.add(
+                                                PdfTextStampAnnotation(
+                                                    pageIndex = pageIdx,
+                                                    xFraction = fx,
+                                                    yFraction = fy,
+                                                    text = txt,
+                                                    colorArgb = colorArgb,
+                                                    isBoxedStamp = boxed
+                                                )
+                                            )
+                                            annotationHistory.add(false)
+                                            pendingStampDraft = null
+                                            activeTool = PdfAnnotationTool.NONE
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -943,6 +1333,139 @@ fun PdfViewerScreen(
             }
         )
     }
+
+    if (showMergeDialog) {
+        MergePdfsDialog(
+            availablePdfs = availablePdfs,
+            initialSelected = listOf(entity),
+            onImportPdfFromDevice = onImportPdfFromDevice,
+            onDismiss = { showMergeDialog = false },
+            onConfirm = { sources, title ->
+                showMergeDialog = false
+                onMergePdfs(sources, title)
+            }
+        )
+    }
+
+    if (showSplitDialog) {
+        SplitPdfDialog(
+            sourcePdf = entity,
+            onDismiss = { showSplitDialog = false },
+            onConfirm = { mode, baseTitle ->
+                showSplitDialog = false
+                onSplitPdf(mode, baseTitle)
+            }
+        )
+    }
+
+    if (showWatermarkDialog) {
+        WatermarkPdfDialog(
+            sourcePdf = entity,
+            onDismiss = { showWatermarkDialog = false },
+            onConfirm = { opts, overwrite, outTitle ->
+                showWatermarkDialog = false
+                onSaveAnnotations(emptyList(), emptyList(), opts, overwrite, if (overwrite) null else outTitle)
+            }
+        )
+    }
+
+    if (showCompressDialog) {
+        CompressPdfDialog(
+            sourcePdf = entity,
+            onDismiss = { showCompressDialog = false },
+            onConfirm = { level, outTitle ->
+                showCompressDialog = false
+                onCompressPdf(level, outTitle)
+            }
+        )
+    }
+
+    if (showProtectDialog) {
+        ProtectPdfDialog(
+            sourcePdf = entity,
+            onDismiss = { showProtectDialog = false },
+            onConfirm = { pwd, print, copy, outTitle ->
+                showProtectDialog = false
+                onProtectPdf(pwd, print, copy, outTitle)
+            }
+        )
+    }
+
+    if (showUnlockDialog) {
+        UnlockPdfDialog(
+            sourcePdf = entity,
+            onDismiss = { showUnlockDialog = false },
+            onConfirm = { pwd, outTitle ->
+                showUnlockDialog = false
+                onUnlockPdf(pwd, outTitle)
+            }
+        )
+    }
+
+    if (showTextStampDialog) {
+        AddPdfTextOrStampDialog(
+            onDismiss = { showTextStampDialog = false },
+            onConfirm = { text, boxed, colorArgb ->
+                showTextStampDialog = false
+                pendingStampDraft = Triple(text, boxed, colorArgb)
+                activeTool = PdfAnnotationTool.TEXT_STAMP_PLACE
+            }
+        )
+    }
+
+    if (showSaveAnnotationsDialog) {
+        var overwrite by remember { mutableStateOf(true) }
+        var copyTitle by remember(entity.id) { mutableStateOf("${entity.title}_firmado") }
+        AlertDialog(
+            onDismissRequest = { showSaveAnnotationsDialog = false },
+            title = { Text("Guardar anotaciones en el PDF") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Se incrustarán ${inkStrokes.size} trazo(s) y ${textStamps.size} texto(s)/sello(s) de forma vectorial.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Sobrescribir el PDF actual")
+                        Switch(checked = overwrite, onCheckedChange = { overwrite = it })
+                    }
+                    if (!overwrite) {
+                        OutlinedTextField(
+                            value = copyTitle,
+                            onValueChange = { copyTitle = it },
+                            label = { Text("Nombre de la nueva copia") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSaveAnnotationsDialog = false
+                        val inks = inkStrokes.toList()
+                        val stamps = textStamps.toList()
+                        inkStrokes.clear()
+                        textStamps.clear()
+                        annotationHistory.clear()
+                        activeTool = PdfAnnotationTool.NONE
+                        onSaveAnnotations(inks, stamps, null, overwrite, if (overwrite) null else copyTitle)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = PdfRed)
+                ) {
+                    Text("Guardar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveAnnotationsDialog = false }) { Text("Cancelar") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -979,7 +1502,13 @@ private fun PdfRenderedPageCard(
     pageIndex: Int,
     totalPages: Int,
     targetWidth: Dp,
-    isMatched: Boolean
+    isMatched: Boolean,
+    activeTool: PdfAnnotationTool,
+    activeInkColor: Int,
+    pageInkStrokes: List<PdfInkAnnotation>,
+    pageTextStamps: List<PdfTextStampAnnotation>,
+    onAddInkStroke: (PdfInkAnnotation) -> Unit,
+    onTapPlaceStamp: (fx: Float, fy: Float) -> Unit
 ) {
     val pageBitmapState = produceState<Bitmap?>(initialValue = null, renderer, pageIndex) {
         value = withContext(Dispatchers.IO) {
@@ -1009,6 +1538,9 @@ private fun PdfRenderedPageCard(
         }
     }
 
+    var pageBoxSize by remember { mutableStateOf(IntSize.Zero) }
+    val liveStrokePoints = remember { mutableStateListOf<Pair<Float, Float>>() }
+
     Surface(
         shape = RoundedCornerShape(6.dp),
         color = Color.White,
@@ -1022,12 +1554,151 @@ private fun PdfRenderedPageCard(
         Column {
             val bmp = pageBitmapState.value
             if (bmp != null && !bmp.isRecycled) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "Página ${pageIndex + 1} de $totalPages",
-                    contentScale = ContentScale.FillWidth,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onSizeChanged { pageBoxSize = it }
+                        .then(
+                            when (activeTool) {
+                                PdfAnnotationTool.PEN, PdfAnnotationTool.HIGHLIGHTER -> {
+                                    Modifier.pointerInput(activeTool, activeInkColor, pageBoxSize) {
+                                        detectDragGestures(
+                                            onDragStart = { offset ->
+                                                if (pageBoxSize.width > 0 && pageBoxSize.height > 0) {
+                                                    liveStrokePoints.clear()
+                                                    liveStrokePoints.add(
+                                                        (offset.x / pageBoxSize.width).coerceIn(0f, 1f) to
+                                                            (offset.y / pageBoxSize.height).coerceIn(0f, 1f)
+                                                    )
+                                                }
+                                            },
+                                            onDrag = { change, _ ->
+                                                change.consume()
+                                                if (pageBoxSize.width > 0 && pageBoxSize.height > 0) {
+                                                    liveStrokePoints.add(
+                                                        (change.position.x / pageBoxSize.width).coerceIn(0f, 1f) to
+                                                            (change.position.y / pageBoxSize.height).coerceIn(0f, 1f)
+                                                    )
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                if (liveStrokePoints.size >= 2) {
+                                                    val isHighlighter = activeTool == PdfAnnotationTool.HIGHLIGHTER
+                                                    onAddInkStroke(
+                                                        PdfInkAnnotation(
+                                                            pageIndex = pageIndex,
+                                                            points = liveStrokePoints.toList(),
+                                                            colorArgb = activeInkColor,
+                                                            strokeWidthFraction = if (isHighlighter) 0.024f else 0.0045f,
+                                                            isHighlighter = isHighlighter
+                                                        )
+                                                    )
+                                                }
+                                                liveStrokePoints.clear()
+                                            },
+                                            onDragCancel = { liveStrokePoints.clear() }
+                                        )
+                                    }
+                                }
+
+                                PdfAnnotationTool.TEXT_STAMP_PLACE -> {
+                                    Modifier.pointerInput(activeTool, pageBoxSize) {
+                                        detectTapGestures { offset ->
+                                            if (pageBoxSize.width > 0 && pageBoxSize.height > 0) {
+                                                onTapPlaceStamp(
+                                                    (offset.x / pageBoxSize.width).coerceIn(0.03f, 0.88f),
+                                                    (offset.y / pageBoxSize.height).coerceIn(0.03f, 0.94f)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                PdfAnnotationTool.NONE -> Modifier
+                            }
+                        )
+                ) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "Página ${pageIndex + 1} de $totalPages",
+                        contentScale = ContentScale.FillWidth,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    // Capa de previsualización de trazos de tinta y resaltador
+                    if (pageInkStrokes.isNotEmpty() || liveStrokePoints.isNotEmpty()) {
+                        Canvas(modifier = Modifier.matchParentSize()) {
+                            fun drawNormalizedStroke(
+                                pts: List<Pair<Float, Float>>,
+                                colorArgb: Int,
+                                widthRatio: Float,
+                                isHighlighter: Boolean
+                            ) {
+                                if (pts.size < 2) return
+                                val path = Path().apply {
+                                    pts.forEachIndexed { idx, (fx, fy) ->
+                                        val px = fx * size.width
+                                        val py = fy * size.height
+                                        if (idx == 0) moveTo(px, py) else lineTo(px, py)
+                                    }
+                                }
+                                drawPath(
+                                    path = path,
+                                    color = Color(colorArgb).copy(alpha = if (isHighlighter) 0.35f else 1f),
+                                    style = Stroke(
+                                        width = (widthRatio * size.width).coerceIn(2f, 44f),
+                                        cap = StrokeCap.Round,
+                                        join = StrokeJoin.Round
+                                    )
+                                )
+                            }
+
+                            pageInkStrokes.forEach { st ->
+                                drawNormalizedStroke(st.points, st.colorArgb, st.strokeWidthFraction, st.isHighlighter)
+                            }
+                            if (liveStrokePoints.size >= 2) {
+                                val isHi = activeTool == PdfAnnotationTool.HIGHLIGHTER
+                                drawNormalizedStroke(
+                                    liveStrokePoints,
+                                    activeInkColor,
+                                    if (isHi) 0.024f else 0.0045f,
+                                    isHi
+                                )
+                            }
+                        }
+                    }
+
+                    // Previsualización de sellos y textos colocados
+                    if (pageBoxSize.width > 0 && pageBoxSize.height > 0) {
+                        val density = LocalDensity.current
+                        pageTextStamps.forEach { stamp ->
+                            val xPx = (stamp.xFraction * pageBoxSize.width).roundToInt()
+                            val yPx = (stamp.yFraction * pageBoxSize.height).roundToInt()
+                            val color = Color(stamp.colorArgb)
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(xPx, yPx) }
+                                    .then(
+                                        if (stamp.isBoxedStamp) {
+                                            Modifier
+                                                .background(color.copy(alpha = 0.14f), RoundedCornerShape(4.dp))
+                                                .border(1.5.dp, color, RoundedCornerShape(4.dp))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                            ) {
+                                Text(
+                                    text = stamp.text,
+                                    color = color,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = with(density) { (stamp.fontSizePt * 0.9f).sp }
+                                )
+                            }
+                        }
+                    }
+                }
             } else {
                 Box(
                     modifier = Modifier

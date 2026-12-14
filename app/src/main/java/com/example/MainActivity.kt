@@ -29,13 +29,16 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.DocumentEntity
 import com.example.engine.PdfToDocxConverter
 import com.example.model.DocumentFormat
 import com.example.model.OfficeModule
@@ -46,13 +49,17 @@ import com.example.ui.editors.CalcEditorScreen
 import com.example.ui.editors.ImpressEditorScreen
 import com.example.ui.editors.PdfViewerScreen
 import com.example.ui.editors.WriterEditorScreen
+import com.example.ui.pdf.PdfOrganizerScreen
+import com.example.ui.pdf.PdfToolsScreen
 import com.example.ui.scanner.DocumentScannerScreen
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.NexoDeskTheme
+import com.example.ui.theme.PdfRed
 import com.example.ui.theme.WriterBlue
 import com.example.viewmodel.ActiveScreen
 import com.example.viewmodel.NexoDeskViewModel
 import com.example.viewmodel.PdfConversionUiState
+import com.example.viewmodel.PdfOperationUiState
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -100,10 +107,14 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val pendingExport by viewModel.pendingExport.collectAsStateWithLifecycle()
     val pdfConversionState by viewModel.pdfConversionState.collectAsStateWithLifecycle()
+    val pdfOperationState by viewModel.pdfOperationState.collectAsStateWithLifecycle()
+    val allPdfDocs by viewModel.allPdfDocuments.collectAsStateWithLifecycle()
+    val allOfficeDocs by viewModel.allOfficeDocuments.collectAsStateWithLifecycle()
     val isSavingScanPdf by viewModel.isSavingScanPdf.collectAsStateWithLifecycle()
     val scanSaveProgressText by viewModel.scanSaveProgressText.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    var pendingPdfImportCallback by remember { mutableStateOf<((DocumentEntity) -> Unit)?>(null) }
 
     LaunchedEffect(snackbarMessage) {
         snackbarMessage?.let { msg ->
@@ -128,6 +139,21 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
         } else {
             viewModel.clearPendingExport()
         }
+    }
+
+    val importPdfForToolLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val cb = pendingPdfImportCallback
+        pendingPdfImportCallback = null
+        if (uri != null && cb != null) {
+            viewModel.importExternalPdfForToolbox(uri, cb)
+        }
+    }
+
+    val launchExternalPdfPicker: ((DocumentEntity) -> Unit) -> Unit = { callback ->
+        pendingPdfImportCallback = callback
+        importPdfForToolLauncher.launch(arrayOf("application/pdf"))
     }
 
     LaunchedEffect(pendingExport) {
@@ -155,6 +181,9 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         openDocumentLauncher.launch(DocumentFormat.supportedMimeTypes())
                     },
                     onOpenScanner = viewModel::navigateToScanner,
+                    onOpenPdfTools = viewModel::navigateToPdfTools,
+                    onOpenPdfOrganizer = viewModel::navigateToPdfOrganizer,
+                    onOpenPdfAnnotate = viewModel::openPdfInAnnotateMode,
                     onOpenTemplates = viewModel::navigateToTemplates,
                     onOpenSettings = viewModel::navigateToSettings,
                     onToggleFavorite = viewModel::toggleFavorite,
@@ -210,6 +239,63 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onBack = viewModel::navigateToBrowser,
                     onSaveScannedPdf = viewModel::saveScannedPdf,
                     onMessage = viewModel::postMessage
+                )
+            }
+
+            is ActiveScreen.PdfTools -> {
+                PdfToolsScreen(
+                    initialPdf = screen.initialPdf,
+                    availablePdfs = allPdfDocs,
+                    availableOfficeDocs = allOfficeDocs,
+                    onBack = viewModel::navigateToBrowser,
+                    onImportPdfFromDevice = launchExternalPdfPicker,
+                    onOpenPdfViewer = { doc, annotate ->
+                        if (annotate) viewModel.openPdfInAnnotateMode(doc) else viewModel.openDocument(doc)
+                    },
+                    onOpenPdfOrganizer = viewModel::navigateToPdfOrganizer,
+                    onOpenScanner = viewModel::navigateToScanner,
+                    onMergePdfs = { sources, title ->
+                        viewModel.mergePdfDocuments(sources, title)
+                    },
+                    onSplitPdf = { src, mode, baseTitle ->
+                        viewModel.splitPdfDocument(src, mode, baseTitle)
+                    },
+                    onConvertPdfToDocx = viewModel::convertPdfToDocx,
+                    onConvertOfficeToPdf = viewModel::convertOfficeToPdfInLibrary,
+                    onApplyWatermark = { src, opts, overwrite, outTitle ->
+                        viewModel.annotateOrMarkPdfDocument(
+                            source = src,
+                            inkStrokes = emptyList(),
+                            textStamps = emptyList(),
+                            watermark = opts,
+                            overwriteExisting = overwrite,
+                            newTitle = if (overwrite) null else outTitle
+                        )
+                    },
+                    onCompressPdf = { src, level, outTitle ->
+                        viewModel.compressPdfDocument(src, level, outTitle)
+                    },
+                    onProtectPdf = { src, pwd, print, copy, outTitle ->
+                        viewModel.protectPdfDocument(src, pwd, print, copy, outTitle)
+                    },
+                    onUnlockPdf = { src, pwd, outTitle ->
+                        viewModel.unlockPdfDocument(src, pwd, outTitle)
+                    }
+                )
+            }
+
+            is ActiveScreen.PdfOrganizer -> {
+                PdfOrganizerScreen(
+                    entity = screen.entity,
+                    availablePdfs = allPdfDocs,
+                    onBack = { viewModel.openDocument(screen.entity) },
+                    onImportPdfFromDevice = launchExternalPdfPicker,
+                    onSaveOrganized = { specs, overwrite, newTitle ->
+                        viewModel.organizePdfDocument(screen.entity, specs, overwrite, newTitle)
+                    },
+                    onExtractPagesToNewPdf = { specs, title ->
+                        viewModel.organizePdfDocument(screen.entity, specs, overwriteExisting = false, newTitle = title)
+                    }
                 )
             }
 
@@ -398,6 +484,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                 PdfViewerScreen(
                     entity = screen.entity,
                     pdfFile = File(screen.entity.filePath),
+                    availablePdfs = allPdfDocs,
+                    startInAnnotateMode = screen.startInAnnotateMode,
                     isDarkTheme = isDark,
                     conversionState = pdfConversionState,
                     onBack = viewModel::navigateToBrowser,
@@ -405,6 +493,7 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onOpenFromDevice = {
                         openDocumentLauncher.launch(DocumentFormat.supportedMimeTypes())
                     },
+                    onImportPdfFromDevice = launchExternalPdfPicker,
                     onRename = { newName ->
                         viewModel.renameActivePdf(screen.entity, newName)
                     },
@@ -416,6 +505,32 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         viewModel.convertPdfToDocx(screen.entity)
                     },
                     onDismissConversionError = viewModel::dismissPdfConversionError,
+                    onOpenOrganizer = { viewModel.navigateToPdfOrganizer(screen.entity) },
+                    onMergePdfs = { sources, title ->
+                        viewModel.mergePdfDocuments(sources, title)
+                    },
+                    onSplitPdf = { mode, baseTitle ->
+                        viewModel.splitPdfDocument(screen.entity, mode, baseTitle)
+                    },
+                    onSaveAnnotations = { inks, stamps, watermark, overwrite, newTitle ->
+                        viewModel.annotateOrMarkPdfDocument(
+                            source = screen.entity,
+                            inkStrokes = inks,
+                            textStamps = stamps,
+                            watermark = watermark,
+                            overwriteExisting = overwrite,
+                            newTitle = newTitle
+                        )
+                    },
+                    onCompressPdf = { level, outTitle ->
+                        viewModel.compressPdfDocument(screen.entity, level, outTitle)
+                    },
+                    onProtectPdf = { pwd, print, copy, outTitle ->
+                        viewModel.protectPdfDocument(screen.entity, pwd, print, copy, outTitle)
+                    },
+                    onUnlockPdf = { pwd, outTitle ->
+                        viewModel.unlockPdfDocument(screen.entity, pwd, outTitle)
+                    },
                     onSaveAs = {
                         viewModel.requestExport(screen.entity, asPdf = false)
                     },
@@ -480,6 +595,51 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
 
                 PdfConversionUiState.Idle -> Unit
             }
+        }
+
+        // Diálogos globales de operaciones PDF (Unir, Dividir, Organizar, Comprimir, Proteger, Anotar)
+        when (val op = pdfOperationState) {
+            is PdfOperationUiState.InProgress -> {
+                AlertDialog(
+                    onDismissRequest = {},
+                    title = { Text(op.title) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(op.message, style = MaterialTheme.typography.bodyMedium)
+                            if (op.total > 0) {
+                                val fraction = (op.current.toFloat() / op.total.toFloat()).coerceIn(0f, 1f)
+                                LinearProgressIndicator(
+                                    progress = { fraction },
+                                    color = PdfRed,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    color = PdfRed,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {}
+                )
+            }
+
+            is PdfOperationUiState.Error -> {
+                AlertDialog(
+                    onDismissRequest = viewModel::dismissPdfOperationError,
+                    title = { Text(op.title) },
+                    text = { Text(op.message) },
+                    confirmButton = {
+                        Button(
+                            onClick = viewModel::dismissPdfOperationError,
+                            colors = ButtonDefaults.buttonColors(containerColor = PdfRed)
+                        ) { Text("Entendido") }
+                    }
+                )
+            }
+
+            PdfOperationUiState.Idle -> Unit
         }
 
         SnackbarHost(

@@ -11,9 +11,15 @@ import com.example.data.DocumentRepository
 import com.example.data.NexoDeskDatabase
 import com.example.data.UserPreferencesRepository
 import com.example.data.UserSettings
+import com.example.engine.PdfCompressionLevel
 import com.example.engine.PdfConversionResult
 import com.example.engine.PdfErrorKind
+import com.example.engine.PdfInkAnnotation
+import com.example.engine.PdfPageSpec
+import com.example.engine.PdfSplitMode
+import com.example.engine.PdfTextStampAnnotation
 import com.example.engine.PdfToDocxConverter
+import com.example.engine.PdfWatermarkOptions
 import com.example.engine.ScannedPage
 import com.example.model.CalcWorkbook
 import com.example.model.DocumentFormat
@@ -53,10 +59,27 @@ sealed interface ActiveScreen {
     data object Templates : ActiveScreen
     data object Settings : ActiveScreen
     data object Scanner : ActiveScreen
+    data class PdfTools(val initialPdf: DocumentEntity? = null) : ActiveScreen
+    data class PdfOrganizer(val entity: DocumentEntity) : ActiveScreen
     data class WriterEditor(val entity: DocumentEntity) : ActiveScreen
     data class CalcEditor(val entity: DocumentEntity) : ActiveScreen
     data class ImpressEditor(val entity: DocumentEntity) : ActiveScreen
-    data class PdfViewer(val entity: DocumentEntity) : ActiveScreen
+    data class PdfViewer(val entity: DocumentEntity, val startInAnnotateMode: Boolean = false) : ActiveScreen
+}
+
+sealed interface PdfOperationUiState {
+    data object Idle : PdfOperationUiState
+    data class InProgress(
+        val title: String,
+        val message: String,
+        val current: Int = 0,
+        val total: Int = 0
+    ) : PdfOperationUiState
+
+    data class Error(
+        val title: String,
+        val message: String
+    ) : PdfOperationUiState
 }
 
 sealed interface PdfConversionUiState {
@@ -111,6 +134,9 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
     private val _pdfConversionState = MutableStateFlow<PdfConversionUiState>(PdfConversionUiState.Idle)
     val pdfConversionState: StateFlow<PdfConversionUiState> = _pdfConversionState.asStateFlow()
 
+    private val _pdfOperationState = MutableStateFlow<PdfOperationUiState>(PdfOperationUiState.Idle)
+    val pdfOperationState: StateFlow<PdfOperationUiState> = _pdfOperationState.asStateFlow()
+
     private val _isSavingScanPdf = MutableStateFlow(false)
     val isSavingScanPdf: StateFlow<Boolean> = _isSavingScanPdf.asStateFlow()
 
@@ -146,6 +172,28 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = UserSettings()
+    )
+
+    val allPdfDocuments: StateFlow<List<DocumentEntity>> = combine(
+        repository.documentsFlow,
+        settingsFlow
+    ) { docs, _ ->
+        docs.filter { it.format == DocumentFormat.PDF }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val allOfficeDocuments: StateFlow<List<DocumentEntity>> = combine(
+        repository.documentsFlow,
+        settingsFlow
+    ) { docs, _ ->
+        docs.filter { it.format != DocumentFormat.PDF }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
     )
 
     val browserState: StateFlow<BrowserUiState> = combine(
@@ -289,6 +337,194 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
 
     fun navigateToScanner() {
         _activeScreen.value = ActiveScreen.Scanner
+    }
+
+    fun navigateToPdfTools(initialPdf: DocumentEntity? = null) {
+        _activeScreen.value = ActiveScreen.PdfTools(initialPdf)
+    }
+
+    fun navigateToPdfOrganizer(entity: DocumentEntity) {
+        _activeScreen.value = ActiveScreen.PdfOrganizer(entity)
+    }
+
+    fun openPdfInAnnotateMode(entity: DocumentEntity) {
+        clearUndoRedo()
+        _hasUnsavedChanges.value = false
+        _activeScreen.value = ActiveScreen.PdfViewer(entity, startInAnnotateMode = true)
+    }
+
+    fun dismissPdfOperationError() {
+        _pdfOperationState.value = PdfOperationUiState.Idle
+    }
+
+    fun importExternalPdfForToolbox(uri: Uri, onImported: (DocumentEntity) -> Unit) {
+        viewModelScope.launch {
+            runCatching {
+                val imported = repository.importFromUri(uri)
+                if (imported.format != DocumentFormat.PDF) {
+                    throw IllegalArgumentException("El archivo seleccionado no es un PDF.")
+                }
+                imported
+            }.onSuccess { entity ->
+                _snackbarMessage.value = "PDF añadido: ${entity.title}.pdf"
+                onImported(entity)
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "No se pudo importar el PDF."
+            }
+        }
+    }
+
+    private fun runPdfOperation(
+        title: String,
+        initialMessage: String,
+        block: suspend (updateProgress: (Int, Int, String) -> Unit) -> Unit
+    ) {
+        if (_pdfOperationState.value is PdfOperationUiState.InProgress) return
+        viewModelScope.launch {
+            _pdfOperationState.value = PdfOperationUiState.InProgress(title, initialMessage)
+            runCatching {
+                block { cur, tot, msg ->
+                    _pdfOperationState.value = PdfOperationUiState.InProgress(title, msg, cur, tot)
+                }
+            }.onSuccess {
+                _pdfOperationState.value = PdfOperationUiState.Idle
+            }.onFailure { err ->
+                _pdfOperationState.value = PdfOperationUiState.Error(
+                    title = title,
+                    message = err.localizedMessage ?: "No se pudo completar la operación sobre el PDF."
+                )
+            }
+        }
+    }
+
+    fun mergePdfDocuments(
+        sources: List<DocumentEntity>,
+        outputTitle: String,
+        openResult: Boolean = true
+    ) {
+        runPdfOperation("Uniendo archivos PDF", "Preparando ${sources.size} documentos…") { progress ->
+            val merged = repository.mergePdfDocuments(sources, outputTitle) { cur, tot ->
+                progress(cur, tot, "Combinando archivo $cur de $tot…")
+            }
+            _snackbarMessage.value = "PDF unido creado: ${merged.title}.pdf"
+            if (openResult) openDocument(merged)
+        }
+    }
+
+    fun splitPdfDocument(
+        source: DocumentEntity,
+        mode: PdfSplitMode,
+        outputBaseTitle: String,
+        openFirstResult: Boolean = true
+    ) {
+        runPdfOperation("Dividiendo PDF", "Extrayendo páginas de «${source.title}»…") { progress ->
+            val parts = repository.splitPdfDocument(source, mode, outputBaseTitle) { cur, tot ->
+                progress(cur, tot, "Generando archivo $cur de $tot…")
+            }
+            _snackbarMessage.value = if (parts.size == 1) {
+                "PDF extraído guardado: ${parts.first().title}.pdf"
+            } else {
+                "PDF dividido en ${parts.size} archivos guardados en NexoDesk"
+            }
+            if (openFirstResult && parts.isNotEmpty()) {
+                openDocument(parts.first())
+            }
+        }
+    }
+
+    fun organizePdfDocument(
+        source: DocumentEntity,
+        pageSpecs: List<PdfPageSpec>,
+        overwriteExisting: Boolean,
+        newTitle: String? = null
+    ) {
+        runPdfOperation("Organizando páginas", "Aplicando cambios de orden y rotación…") { _ ->
+            val saved = repository.organizePdfDocument(source, pageSpecs, overwriteExisting, newTitle)
+            _snackbarMessage.value = "Páginas actualizadas en «${saved.title}.pdf» (${pageSpecs.size} págs.)"
+            _activeScreen.value = ActiveScreen.PdfViewer(saved, startInAnnotateMode = false)
+        }
+    }
+
+    fun annotateOrMarkPdfDocument(
+        source: DocumentEntity,
+        inkStrokes: List<PdfInkAnnotation>,
+        textStamps: List<PdfTextStampAnnotation>,
+        watermark: PdfWatermarkOptions?,
+        overwriteExisting: Boolean,
+        newTitle: String? = null
+    ) {
+        runPdfOperation("Guardando cambios en PDF", "Incrustando trazos, textos y marcas…") { _ ->
+            val saved = repository.annotateOrMarkPdfDocument(
+                source = source,
+                inkStrokes = inkStrokes,
+                textStamps = textStamps,
+                watermark = watermark,
+                overwriteExisting = overwriteExisting,
+                newTitle = newTitle
+            )
+            _snackbarMessage.value = "PDF guardado: ${saved.title}.pdf"
+            _activeScreen.value = ActiveScreen.PdfViewer(saved, startInAnnotateMode = false)
+        }
+    }
+
+    fun compressPdfDocument(
+        source: DocumentEntity,
+        level: PdfCompressionLevel,
+        outputTitle: String,
+        openResult: Boolean = true
+    ) {
+        runPdfOperation("Comprimiendo PDF", "Optimizando imágenes del documento…") { _ ->
+            val (created, stats) = repository.compressPdfDocument(source, level, outputTitle)
+            val savedPct = if (stats.originalBytes > 0L) {
+                (((stats.originalBytes - stats.compressedBytes).coerceAtLeast(0L) * 100.0) / stats.originalBytes).toInt()
+            } else 0
+            _snackbarMessage.value = if (savedPct > 0) {
+                "PDF comprimido guardado (-$savedPct%): ${created.title}.pdf"
+            } else {
+                "PDF optimizado guardado: ${created.title}.pdf"
+            }
+            if (openResult) openDocument(created)
+        }
+    }
+
+    fun protectPdfDocument(
+        source: DocumentEntity,
+        password: String,
+        allowPrinting: Boolean,
+        allowCopying: Boolean,
+        outputTitle: String
+    ) {
+        runPdfOperation("Protegiendo PDF", "Aplicando cifrado AES-128…") { _ ->
+            val protectedEntity = repository.protectPdfDocument(
+                source = source,
+                password = password,
+                allowPrinting = allowPrinting,
+                allowCopying = allowCopying,
+                outputTitle = outputTitle
+            )
+            _snackbarMessage.value = "PDF protegido creado: ${protectedEntity.title}.pdf"
+        }
+    }
+
+    fun unlockPdfDocument(
+        source: DocumentEntity,
+        password: String,
+        outputTitle: String,
+        openResult: Boolean = true
+    ) {
+        runPdfOperation("Desbloqueando PDF", "Verificando contraseña…") { _ ->
+            val unlocked = repository.unlockPdfDocument(source, password, outputTitle)
+            _snackbarMessage.value = "PDF desbloqueado: ${unlocked.title}.pdf"
+            if (openResult) openDocument(unlocked)
+        }
+    }
+
+    fun convertOfficeToPdfInLibrary(source: DocumentEntity) {
+        runPdfOperation("Convirtiendo a PDF", "Exportando «${source.title}»…") { _ ->
+            val pdfEntity = repository.saveOfficeDocumentAsPdfInLibrary(source)
+            _snackbarMessage.value = "PDF generado: ${pdfEntity.title}.pdf"
+            openDocument(pdfEntity)
+        }
     }
 
     fun saveScannedPdf(
