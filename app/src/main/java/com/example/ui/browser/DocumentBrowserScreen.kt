@@ -1,0 +1,1225 @@
+package com.example.ui.browser
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.SaveAlt
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Slideshow
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Style
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.DocumentEntity
+import com.example.model.DocumentFormat
+import com.example.model.OfficeModule
+import com.example.ui.components.AboutNexoDeskDialog
+import com.example.ui.components.CreateDocumentDialog
+import com.example.ui.components.DocumentDetailsDialog
+import com.example.ui.components.FormatBadge
+import com.example.ui.components.RenameDocumentDialog
+import com.example.ui.components.formatFileSizeSpanish
+import com.example.ui.components.formatRelativeDateSpanish
+import com.example.ui.components.moduleIcon
+import com.example.ui.components.modulePrimaryColor
+import com.example.ui.theme.CalcGreen
+import com.example.ui.theme.ImpressAmber
+import com.example.ui.theme.NexoOrange
+import com.example.ui.theme.PdfRed
+import com.example.ui.theme.ScannerTeal
+import com.example.ui.theme.WriterBlue
+import com.example.viewmodel.BrowserUiState
+import com.example.viewmodel.DocumentFilter
+import com.example.viewmodel.DocumentSortOrder
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DocumentBrowserScreen(
+    uiState: BrowserUiState,
+    onSearchChange: (String) -> Unit,
+    onFilterChange: (DocumentFilter) -> Unit,
+    onSortChange: (DocumentSortOrder) -> Unit,
+    onToggleGridView: () -> Unit,
+    onOpenDocument: (DocumentEntity) -> Unit,
+    onCreateDocument: (OfficeModule, String, DocumentFormat) -> Unit,
+    onOpenFromDevice: () -> Unit,
+    onOpenScanner: () -> Unit,
+    onOpenTemplates: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onToggleFavorite: (DocumentEntity) -> Unit,
+    onRenameDocument: (DocumentEntity, String) -> Unit,
+    onDuplicateDocument: (DocumentEntity) -> Unit,
+    onConvertFormat: (DocumentEntity, DocumentFormat) -> Unit,
+    onExportDocument: (DocumentEntity, Boolean) -> Unit,
+    onShareDocument: (DocumentEntity, Boolean) -> Unit,
+    onDeleteDocument: (DocumentEntity) -> Unit
+) {
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+
+    var showSearchBar by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var fabExpanded by remember { mutableStateOf(false) }
+    var createModuleDialog by remember { mutableStateOf<OfficeModule?>(null) }
+    var renameTarget by remember { mutableStateOf<DocumentEntity?>(null) }
+    var detailsTarget by remember { mutableStateOf<DocumentEntity?>(null) }
+    var deleteTarget by remember { mutableStateOf<DocumentEntity?>(null) }
+    var showAboutDialog by remember { mutableStateOf(false) }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet(modifier = Modifier.widthIn(max = 304.dp)) {
+                DrawerHeader()
+                Spacer(Modifier.height(8.dp))
+                DrawerNavItem(
+                    label = "Recientes",
+                    icon = Icons.Filled.History,
+                    selected = uiState.filter == DocumentFilter.RECENT,
+                    onClick = {
+                        onFilterChange(DocumentFilter.RECENT)
+                        scope.launch { drawerState.close() }
+                    }
+                )
+                DrawerNavItem(
+                    label = "Todos los documentos",
+                    icon = Icons.Filled.FolderOpen,
+                    selected = uiState.filter == DocumentFilter.ALL,
+                    onClick = {
+                        onFilterChange(DocumentFilter.ALL)
+                        scope.launch { drawerState.close() }
+                    }
+                )
+                DrawerNavItem(
+                    label = "Favoritos",
+                    icon = Icons.Filled.Star,
+                    selected = uiState.filter == DocumentFilter.FAVORITES,
+                    onClick = {
+                        onFilterChange(DocumentFilter.FAVORITES)
+                        scope.launch { drawerState.close() }
+                    }
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
+                Text(
+                    text = "Módulos ofimáticos",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+                )
+                DrawerNavItem(
+                    label = "Documentos de texto",
+                    icon = Icons.Filled.Description,
+                    iconTint = WriterBlue,
+                    selected = uiState.filter == DocumentFilter.WRITER,
+                    onClick = {
+                        onFilterChange(DocumentFilter.WRITER)
+                        scope.launch { drawerState.close() }
+                    }
+                )
+                DrawerNavItem(
+                    label = "Hojas de cálculo",
+                    icon = Icons.Filled.TableChart,
+                    iconTint = CalcGreen,
+                    selected = uiState.filter == DocumentFilter.CALC,
+                    onClick = {
+                        onFilterChange(DocumentFilter.CALC)
+                        scope.launch { drawerState.close() }
+                    }
+                )
+                DrawerNavItem(
+                    label = "Presentaciones",
+                    icon = Icons.Filled.Slideshow,
+                    iconTint = ImpressAmber,
+                    selected = uiState.filter == DocumentFilter.IMPRESS,
+                    onClick = {
+                        onFilterChange(DocumentFilter.IMPRESS)
+                        scope.launch { drawerState.close() }
+                    }
+                )
+                DrawerNavItem(
+                    label = "Documentos PDF",
+                    icon = Icons.Filled.PictureAsPdf,
+                    iconTint = PdfRed,
+                    selected = uiState.filter == DocumentFilter.PDF,
+                    onClick = {
+                        onFilterChange(DocumentFilter.PDF)
+                        scope.launch { drawerState.close() }
+                    }
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
+                DrawerNavItem(
+                    label = "Escáner",
+                    icon = Icons.Filled.DocumentScanner,
+                    iconTint = ScannerTeal,
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        onOpenScanner()
+                    }
+                )
+                DrawerNavItem(
+                    label = "Plantillas",
+                    icon = Icons.Filled.Style,
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        onOpenTemplates()
+                    }
+                )
+                DrawerNavItem(
+                    label = "Abrir del dispositivo",
+                    icon = Icons.Filled.FolderOpen,
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        onOpenFromDevice()
+                    }
+                )
+                DrawerNavItem(
+                    label = "Ajustes",
+                    icon = Icons.Filled.Settings,
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        onOpenSettings()
+                    }
+                )
+                DrawerNavItem(
+                    label = "Acerca de NexoDesk",
+                    icon = Icons.Filled.Info,
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        showAboutDialog = true
+                    }
+                )
+            }
+        }
+    ) {
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = { scope.launch { drawerState.open() } },
+                            modifier = Modifier.testTag("drawer_menu_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Menu,
+                                contentDescription = stringResource(R.string.cd_open_menu)
+                            )
+                        }
+                    },
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_nexodesk_logo),
+                                contentDescription = stringResource(R.string.cd_nexodesk_logo),
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                            )
+                            Column {
+                                Text(
+                                    text = "NexoDesk",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = uiState.filter.spanishLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = {
+                                showSearchBar = !showSearchBar
+                                if (!showSearchBar) onSearchChange("")
+                            },
+                            modifier = Modifier.testTag("toggle_search_button")
+                        ) {
+                            Icon(
+                                imageVector = if (showSearchBar) Icons.Filled.Close else Icons.Filled.Search,
+                                contentDescription = "Buscar documentos"
+                            )
+                        }
+                        IconButton(
+                            onClick = onToggleGridView,
+                            modifier = Modifier.testTag("toggle_layout_button")
+                        ) {
+                            Icon(
+                                imageVector = if (uiState.settings.isGridView) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
+                                contentDescription = stringResource(R.string.cd_toggle_view)
+                            )
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showSortMenu = true },
+                                modifier = Modifier.testTag("sort_menu_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Sort,
+                                    contentDescription = stringResource(R.string.cd_sort_documents)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showSortMenu,
+                                onDismissRequest = { showSortMenu = false }
+                            ) {
+                                DocumentSortOrder.entries.forEach { order ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = order.spanishLabel,
+                                                fontWeight = if (uiState.sortOrder == order) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (uiState.sortOrder == order) NexoOrange else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        },
+                                        onClick = {
+                                            onSortChange(order)
+                                            showSortMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                )
+            },
+            floatingActionButton = {
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    AnimatedVisibility(
+                        visible = fabExpanded,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            SpeedDialActionPill(
+                                label = "Abrir del dispositivo",
+                                icon = Icons.Filled.FolderOpen,
+                                color = MaterialTheme.colorScheme.secondary,
+                                testTag = "fab_open_device",
+                                onClick = {
+                                    fabExpanded = false
+                                    onOpenFromDevice()
+                                }
+                            )
+                            SpeedDialActionPill(
+                                label = "Escáner",
+                                icon = Icons.Filled.DocumentScanner,
+                                color = ScannerTeal,
+                                testTag = "fab_open_scanner",
+                                onClick = {
+                                    fabExpanded = false
+                                    onOpenScanner()
+                                }
+                            )
+                            SpeedDialActionPill(
+                                label = "Nueva presentación",
+                                icon = Icons.Filled.Slideshow,
+                                color = ImpressAmber,
+                                testTag = "fab_new_impress",
+                                onClick = {
+                                    fabExpanded = false
+                                    createModuleDialog = OfficeModule.IMPRESS
+                                }
+                            )
+                            SpeedDialActionPill(
+                                label = "Nueva hoja de cálculo",
+                                icon = Icons.Filled.TableChart,
+                                color = CalcGreen,
+                                testTag = "fab_new_calc",
+                                onClick = {
+                                    fabExpanded = false
+                                    createModuleDialog = OfficeModule.CALC
+                                }
+                            )
+                            SpeedDialActionPill(
+                                label = "Nuevo documento de texto",
+                                icon = Icons.Filled.Description,
+                                color = WriterBlue,
+                                testTag = "fab_new_writer",
+                                onClick = {
+                                    fabExpanded = false
+                                    createModuleDialog = OfficeModule.WRITER
+                                }
+                            )
+                        }
+                    }
+
+                    FloatingActionButton(
+                        onClick = { fabExpanded = !fabExpanded },
+                        containerColor = NexoOrange,
+                        contentColor = Color.White,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.testTag("main_create_fab")
+                    ) {
+                        Icon(
+                            imageVector = if (fabExpanded) Icons.Filled.Close else Icons.Filled.Add,
+                            contentDescription = stringResource(R.string.cd_create_new)
+                        )
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    AnimatedVisibility(visible = showSearchBar) {
+                        OutlinedTextField(
+                            value = uiState.searchQuery,
+                            onValueChange = onSearchChange,
+                            placeholder = { Text("Buscar por título, formato (.docx, .pdf, .ods) o contenido…") },
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (uiState.searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { onSearchChange("") }) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Limpiar búsqueda")
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .testTag("search_documents_input")
+                        )
+                    }
+
+                    // Barra rápida de accesos por módulo y filtros
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val chips = listOf(
+                            DocumentFilter.ALL,
+                            DocumentFilter.WRITER,
+                            DocumentFilter.CALC,
+                            DocumentFilter.IMPRESS,
+                            DocumentFilter.PDF,
+                            DocumentFilter.FAVORITES
+                        )
+                        chips.forEach { chip ->
+                            val selected = uiState.filter == chip
+                            val chipAccent = when (chip) {
+                                DocumentFilter.WRITER -> WriterBlue
+                                DocumentFilter.CALC -> CalcGreen
+                                DocumentFilter.IMPRESS -> ImpressAmber
+                                DocumentFilter.PDF -> PdfRed
+                                else -> NexoOrange
+                            }
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onFilterChange(chip) },
+                                leadingIcon = if (chip == DocumentFilter.PDF) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Filled.PictureAsPdf,
+                                            contentDescription = null,
+                                            tint = if (selected) PdfRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else null,
+                                label = { Text(chip.spanishLabel) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = chipAccent.copy(alpha = 0.16f),
+                                    selectedLabelColor = chipAccent
+                                ),
+                                modifier = Modifier.testTag("filter_chip_${chip.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    // Atajos de creación rápida estilo suite ofimática
+                    QuickActionsStrip(
+                        onNewWriter = { createModuleDialog = OfficeModule.WRITER },
+                        onNewCalc = { createModuleDialog = OfficeModule.CALC },
+                        onNewImpress = { createModuleDialog = OfficeModule.IMPRESS },
+                        onScanner = onOpenScanner,
+                        onTemplates = onOpenTemplates
+                    )
+
+                    if (uiState.documents.isEmpty() && !uiState.isLoading) {
+                        EmptyDocumentsState(
+                            hasSearch = uiState.searchQuery.isNotBlank(),
+                            onCreateClick = { fabExpanded = true },
+                            onOpenDeviceClick = onOpenFromDevice
+                        )
+                    } else if (uiState.settings.isGridView) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 164.dp),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 8.dp,
+                                bottom = 96.dp
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(uiState.documents, key = { it.id }) { doc ->
+                                DocumentGridCard(
+                                    doc = doc,
+                                    onClick = { onOpenDocument(doc) },
+                                    onToggleFavorite = { onToggleFavorite(doc) },
+                                    onRename = { renameTarget = doc },
+                                    onDuplicate = { onDuplicateDocument(doc) },
+                                    onConvert = { onConvertFormat(doc, doc.format.counterpartFormat()) },
+                                    onExportFile = { onExportDocument(doc, false) },
+                                    onExportPdf = { onExportDocument(doc, true) },
+                                    onShare = { onShareDocument(doc, false) },
+                                    onDetails = { detailsTarget = doc },
+                                    onDelete = { deleteTarget = doc }
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 8.dp,
+                                bottom = 96.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(uiState.documents, key = { it.id }) { doc ->
+                                DocumentListRow(
+                                    doc = doc,
+                                    onClick = { onOpenDocument(doc) },
+                                    onToggleFavorite = { onToggleFavorite(doc) },
+                                    onRename = { renameTarget = doc },
+                                    onDuplicate = { onDuplicateDocument(doc) },
+                                    onConvert = { onConvertFormat(doc, doc.format.counterpartFormat()) },
+                                    onExportFile = { onExportDocument(doc, false) },
+                                    onExportPdf = { onExportDocument(doc, true) },
+                                    onShare = { onShareDocument(doc, false) },
+                                    onDetails = { detailsTarget = doc },
+                                    onDelete = { deleteTarget = doc }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Scrim when speed dial is open
+                if (fabExpanded) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.25f))
+                            .clickable { fabExpanded = false }
+                    )
+                }
+            }
+        }
+    }
+
+    createModuleDialog?.let { module ->
+        CreateDocumentDialog(
+            initialModule = module,
+            preferOdf = uiState.settings.preferOdfFormat,
+            onDismiss = { createModuleDialog = null },
+            onConfirm = { mod, title, format ->
+                createModuleDialog = null
+                onCreateDocument(mod, title, format)
+            }
+        )
+    }
+
+    renameTarget?.let { doc ->
+        RenameDocumentDialog(
+            entity = doc,
+            onDismiss = { renameTarget = null },
+            onConfirm = { newName ->
+                renameTarget = null
+                onRenameDocument(doc, newName)
+            }
+        )
+    }
+
+    detailsTarget?.let { doc ->
+        DocumentDetailsDialog(
+            entity = doc,
+            onDismiss = { detailsTarget = null }
+        )
+    }
+
+    deleteTarget?.let { doc ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Eliminar documento") },
+            text = { Text("¿Seguro que deseas eliminar «${doc.title}.${doc.formatExtension}» de forma permanente?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        deleteTarget = null
+                        onDeleteDocument(doc)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Eliminar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (showAboutDialog) {
+        AboutNexoDeskDialog(onDismiss = { showAboutDialog = false })
+    }
+}
+
+@Composable
+private fun DrawerHeader() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFFE85A1B), Color(0xFFC2410C))
+                )
+            )
+            .padding(horizontal = 20.dp, vertical = 22.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color.White,
+                shadowElevation = 3.dp
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_nexodesk_logo),
+                    contentDescription = stringResource(R.string.cd_nexodesk_logo),
+                    modifier = Modifier
+                        .size(52.dp)
+                        .padding(6.dp)
+                )
+            }
+            Column {
+                Text(
+                    text = "NexoDesk",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+                Text(
+                    text = "Ofimática ODF y Office • v25.4",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.88f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerNavItem(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    iconTint: Color? = null,
+    onClick: () -> Unit
+) {
+    NavigationDrawerItem(
+        label = { Text(label) },
+        selected = selected,
+        onClick = onClick,
+        icon = {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint ?: if (selected) NexoOrange else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+    )
+}
+
+@Composable
+private fun QuickActionsStrip(
+    onNewWriter: () -> Unit,
+    onNewCalc: () -> Unit,
+    onNewImpress: () -> Unit,
+    onScanner: () -> Unit,
+    onTemplates: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        QuickTile("Escáner", Icons.Filled.DocumentScanner, ScannerTeal, "quick_scanner", onScanner)
+        QuickTile("Texto", Icons.Filled.Description, WriterBlue, "quick_new_writer", onNewWriter)
+        QuickTile("Cálculo", Icons.Filled.TableChart, CalcGreen, "quick_new_calc", onNewCalc)
+        QuickTile("Presentación", Icons.Filled.Slideshow, ImpressAmber, "quick_new_impress", onNewImpress)
+        QuickTile("Plantillas", Icons.Filled.Style, NexoOrange, "quick_templates", onTemplates)
+    }
+}
+
+@Composable
+private fun QuickTile(
+    label: String,
+    icon: ImageVector,
+    color: Color,
+    tag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.testTag(tag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(color.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(17.dp))
+            }
+            Text(label, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable
+private fun SpeedDialActionPill(
+    label: String,
+    icon: ImageVector,
+    color: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            shadowElevation = 4.dp
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+            )
+        }
+        SmallFloatingActionButton(
+            onClick = onClick,
+            containerColor = color,
+            contentColor = Color.White,
+            shape = CircleShape,
+            modifier = Modifier.testTag(testTag)
+        ) {
+            Icon(icon, contentDescription = label)
+        }
+    }
+}
+
+@Composable
+private fun DocumentGridCard(
+    doc: DocumentEntity,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onRename: () -> Unit,
+    onDuplicate: () -> Unit,
+    onConvert: () -> Unit,
+    onExportFile: () -> Unit,
+    onExportPdf: () -> Unit,
+    onShare: () -> Unit,
+    onDetails: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val isPdf = doc.format == DocumentFormat.PDF
+    val accent = if (isPdf) PdfRed else modulePrimaryColor(doc.module)
+
+    Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("doc_card_${doc.id}")
+    ) {
+        Column {
+            // Vista previa miniatura estilizada del documento
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(104.dp)
+                    .background(accent.copy(alpha = 0.08f))
+                    .padding(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    shadowElevation = 1.dp,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.55f)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(accent)
+                        )
+                        Text(
+                            text = doc.previewSnippet.ifBlank { doc.module.spanishName },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                FormatBadge(
+                    extension = doc.formatExtension,
+                    module = doc.module,
+                    modifier = Modifier.align(Alignment.TopEnd)
+                )
+                IconButton(
+                    onClick = onToggleFavorite,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = if (doc.isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
+                        contentDescription = if (doc.isFavorite) "Quitar de favoritos" else "Añadir a favoritos",
+                        tint = if (doc.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = if (isPdf) Icons.Filled.PictureAsPdf else moduleIcon(doc.module),
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = doc.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${formatRelativeDateSpanish(doc.lastModified)} • ${formatFileSizeSpanish(doc.sizeBytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = "Más opciones de ${doc.title}",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    DocumentOverflowMenu(
+                        expanded = menuOpen,
+                        doc = doc,
+                        onDismiss = { menuOpen = false },
+                        onRename = onRename,
+                        onDuplicate = onDuplicate,
+                        onConvert = onConvert,
+                        onExportFile = onExportFile,
+                        onExportPdf = onExportPdf,
+                        onShare = onShare,
+                        onDetails = onDetails,
+                        onDelete = onDelete
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DocumentListRow(
+    doc: DocumentEntity,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onRename: () -> Unit,
+    onDuplicate: () -> Unit,
+    onConvert: () -> Unit,
+    onExportFile: () -> Unit,
+    onExportPdf: () -> Unit,
+    onShare: () -> Unit,
+    onDetails: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val isPdf = doc.format == DocumentFormat.PDF
+    val accent = if (isPdf) PdfRed else modulePrimaryColor(doc.module)
+
+    Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("doc_row_${doc.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(accent.copy(alpha = 0.13f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isPdf) Icons.Filled.PictureAsPdf else moduleIcon(doc.module),
+                    contentDescription = null,
+                    tint = accent
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = doc.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    FormatBadge(extension = doc.formatExtension, module = doc.module)
+                }
+                Text(
+                    text = "${formatRelativeDateSpanish(doc.lastModified)} • ${formatFileSizeSpanish(doc.sizeBytes)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = onToggleFavorite) {
+                Icon(
+                    imageVector = if (doc.isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
+                    contentDescription = "Favorito",
+                    tint = if (doc.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "Más opciones")
+                }
+                DocumentOverflowMenu(
+                    expanded = menuOpen,
+                    doc = doc,
+                    onDismiss = { menuOpen = false },
+                    onRename = onRename,
+                    onDuplicate = onDuplicate,
+                    onConvert = onConvert,
+                    onExportFile = onExportFile,
+                    onExportPdf = onExportPdf,
+                    onShare = onShare,
+                    onDetails = onDetails,
+                    onDelete = onDelete
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DocumentOverflowMenu(
+    expanded: Boolean,
+    doc: DocumentEntity,
+    onDismiss: () -> Unit,
+    onRename: () -> Unit,
+    onDuplicate: () -> Unit,
+    onConvert: () -> Unit,
+    onExportFile: () -> Unit,
+    onExportPdf: () -> Unit,
+    onShare: () -> Unit,
+    onDetails: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val isPdf = doc.format == DocumentFormat.PDF
+    val targetFormat = doc.format.counterpartFormat()
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        if (isPdf) {
+            DropdownMenuItem(
+                text = { Text("Exportar a DOCX", fontWeight = FontWeight.SemiBold, color = WriterBlue) },
+                leadingIcon = { Icon(Icons.Filled.Description, null, tint = WriterBlue) },
+                onClick = { onDismiss(); onConvert() }
+            )
+        }
+        DropdownMenuItem(
+            text = { Text("Renombrar") },
+            leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, null) },
+            onClick = { onDismiss(); onRename() }
+        )
+        DropdownMenuItem(
+            text = { Text("Duplicar") },
+            leadingIcon = { Icon(Icons.Filled.ContentCopy, null) },
+            onClick = { onDismiss(); onDuplicate() }
+        )
+        if (!isPdf) {
+            DropdownMenuItem(
+                text = { Text("Convertir a .${targetFormat.extension.uppercase()}") },
+                leadingIcon = { Icon(Icons.Filled.SwapHoriz, null) },
+                onClick = { onDismiss(); onConvert() }
+            )
+        }
+        DropdownMenuItem(
+            text = { Text("Guardar como…") },
+            leadingIcon = { Icon(Icons.Filled.SaveAlt, null) },
+            onClick = { onDismiss(); onExportFile() }
+        )
+        if (!isPdf) {
+            DropdownMenuItem(
+                text = { Text("Exportar a PDF") },
+                leadingIcon = { Icon(Icons.Filled.PictureAsPdf, null) },
+                onClick = { onDismiss(); onExportPdf() }
+            )
+        }
+        DropdownMenuItem(
+            text = { Text("Compartir") },
+            leadingIcon = { Icon(Icons.Filled.Share, null) },
+            onClick = { onDismiss(); onShare() }
+        )
+        DropdownMenuItem(
+            text = { Text("Propiedades") },
+            leadingIcon = { Icon(Icons.Filled.Info, null) },
+            onClick = { onDismiss(); onDetails() }
+        )
+        HorizontalDivider()
+        DropdownMenuItem(
+            text = { Text("Eliminar", color = MaterialTheme.colorScheme.error) },
+            leadingIcon = { Icon(Icons.Filled.Delete, null, tint = MaterialTheme.colorScheme.error) },
+            onClick = { onDismiss(); onDelete() }
+        )
+    }
+}
+
+@Composable
+private fun EmptyDocumentsState(
+    hasSearch: Boolean,
+    onCreateClick: () -> Unit,
+    onOpenDeviceClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.ic_nexodesk_logo),
+            contentDescription = stringResource(R.string.cd_nexodesk_logo),
+            modifier = Modifier
+                .size(72.dp)
+                .clip(RoundedCornerShape(16.dp))
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = if (hasSearch) "No se encontraron coincidencias" else "Aún no hay documentos en esta vista",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = if (hasSearch) {
+                "Prueba con otro término de búsqueda o cambia el filtro superior."
+            } else {
+                "Crea un documento nuevo o abre cualquier archivo .pdf, .docx, .odt, .xlsx, .ods, .pptx o .odp de tu dispositivo."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(
+                onClick = onCreateClick,
+                colors = ButtonDefaults.buttonColors(containerColor = NexoOrange)
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Crear nuevo")
+            }
+            TextButton(onClick = onOpenDeviceClick) {
+                Icon(Icons.Filled.FolderOpen, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Abrir archivo")
+            }
+        }
+    }
+}

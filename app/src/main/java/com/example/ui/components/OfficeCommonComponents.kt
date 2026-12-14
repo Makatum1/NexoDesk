@@ -1,0 +1,360 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Slideshow
+import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.DocumentEntity
+import com.example.model.DocumentFormat
+import com.example.model.OfficeModule
+import com.example.ui.theme.CalcGreen
+import com.example.ui.theme.CalcGreenContainer
+import com.example.ui.theme.ImpressAmber
+import com.example.ui.theme.ImpressAmberContainer
+import com.example.ui.theme.NexoOrange
+import com.example.ui.theme.PdfRed
+import com.example.ui.theme.WriterBlue
+import com.example.ui.theme.WriterBlueContainer
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+fun modulePrimaryColor(module: OfficeModule): Color = when (module) {
+    OfficeModule.WRITER -> WriterBlue
+    OfficeModule.CALC -> CalcGreen
+    OfficeModule.IMPRESS -> ImpressAmber
+}
+
+fun moduleContainerColor(module: OfficeModule): Color = when (module) {
+    OfficeModule.WRITER -> WriterBlueContainer
+    OfficeModule.CALC -> CalcGreenContainer
+    OfficeModule.IMPRESS -> ImpressAmberContainer
+}
+
+fun moduleIcon(module: OfficeModule): ImageVector = when (module) {
+    OfficeModule.WRITER -> Icons.Filled.Description
+    OfficeModule.CALC -> Icons.Filled.TableChart
+    OfficeModule.IMPRESS -> Icons.Filled.Slideshow
+}
+
+fun parseHexColor(hex: String?, fallback: Color): Color {
+    if (hex.isNullOrBlank()) return fallback
+    return runCatching {
+        Color(android.graphics.Color.parseColor(if (hex.startsWith("#")) hex else "#$hex"))
+    }.getOrDefault(fallback)
+}
+
+fun formatFileSizeSpanish(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale("es", "ES"), "%.1f KB", kb)
+    val mb = kb / 1024.0
+    return String.format(Locale("es", "ES"), "%.2f MB", mb)
+}
+
+fun formatRelativeDateSpanish(timestamp: Long): String {
+    val diff = System.currentTimeMillis() - timestamp
+    val minutes = diff / 60_000L
+    return when {
+        minutes < 1 -> "Ahora mismo"
+        minutes < 60 -> "Hace $minutes min"
+        minutes < 24 * 60 -> "Hace ${minutes / 60} h"
+        else -> SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("es", "ES")).format(Date(timestamp))
+    }
+}
+
+@Composable
+fun FormatBadge(
+    extension: String,
+    module: OfficeModule,
+    modifier: Modifier = Modifier
+) {
+    val color = if (extension.equals("pdf", ignoreCase = true)) PdfRed else modulePrimaryColor(module)
+    Surface(
+        modifier = modifier,
+        color = color.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(6.dp)
+    ) {
+        Text(
+            text = extension.uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
+}
+
+@Composable
+fun CreateDocumentDialog(
+    initialModule: OfficeModule,
+    preferOdf: Boolean,
+    initialTemplateId: String? = null,
+    initialTitleSuggestion: String? = null,
+    onDismiss: () -> Unit,
+    onConfirm: (module: OfficeModule, title: String, format: DocumentFormat) -> Unit
+) {
+    val defaultTitle = initialTitleSuggestion ?: when (initialModule) {
+        OfficeModule.WRITER -> "Nuevo documento"
+        OfficeModule.CALC -> "Nueva hoja de cálculo"
+        OfficeModule.IMPRESS -> "Nueva presentación"
+    }
+    var title by remember { mutableStateOf(defaultTitle) }
+    val availableFormats = remember(initialModule) {
+        DocumentFormat.entries.filter { it.module == initialModule && it != DocumentFormat.PDF }
+    }
+    var selectedFormat by remember(initialModule, preferOdf) {
+        mutableStateOf(
+            if (preferOdf) initialModule.defaultOdfFormat else initialModule.defaultMsFormat
+        )
+    }
+    val accent = modulePrimaryColor(initialModule)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = moduleIcon(initialModule),
+                    contentDescription = null,
+                    tint = accent
+                )
+            }
+        },
+        title = {
+            Text(
+                text = if (initialTemplateId != null) "Crear desde plantilla" else "Crear ${initialModule.spanishName.lowercase()}",
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Nombre del archivo") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("create_doc_name_input")
+                )
+                Text(
+                    text = "Formato del archivo",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    availableFormats.forEach { fmt ->
+                        FilterChip(
+                            selected = selectedFormat == fmt,
+                            onClick = { selectedFormat = fmt },
+                            label = { Text(".${fmt.extension.uppercase()}") },
+                            modifier = Modifier.testTag("format_chip_${fmt.extension}")
+                        )
+                    }
+                }
+                Text(
+                    text = selectedFormat.spanishDescription,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(initialModule, title.ifBlank { defaultTitle }, selectedFormat) },
+                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                modifier = Modifier.testTag("confirm_create_doc_button")
+            ) {
+                Text("Crear")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
+
+@Composable
+fun RenameDocumentDialog(
+    entity: DocumentEntity,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var name by remember(entity.id) { mutableStateOf(entity.title) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Renombrar documento") },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Nuevo nombre") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("rename_doc_input")
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (name.isNotBlank()) onConfirm(name.trim()) },
+                modifier = Modifier.testTag("confirm_rename_button")
+            ) {
+                Text("Guardar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
+}
+
+@Composable
+fun DocumentDetailsDialog(
+    entity: DocumentEntity,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Propiedades del documento") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DetailRow("Título", entity.title)
+                DetailRow("Tipo", entity.module.spanishName)
+                DetailRow("Formato", entity.format.spanishDescription)
+                DetailRow("Estándar", if (entity.format.isOdf) "OpenDocument (ODF 1.3)" else "Microsoft Office / Texto")
+                DetailRow("Tamaño", formatFileSizeSpanish(entity.sizeBytes))
+                DetailRow("Modificado", formatRelativeDateSpanish(entity.lastModified))
+                DetailRow("Archivo local", entity.fileName)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cerrar") }
+        }
+    )
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+fun AboutNexoDeskDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_nexodesk_logo),
+                    contentDescription = stringResource(id = R.string.cd_nexodesk_logo),
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                )
+                Column {
+                    Text("NexoDesk", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Versión 25.4 • Suite Ofimática",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NexoOrange
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Suite ofimática nativa para Android diseñada íntegramente en español. Edita documentos de texto, hojas de cálculo con fórmulas y presentaciones directamente en tu dispositivo.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                HorizontalDivider()
+                Text(
+                    "Formatos compatibles:",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Text(
+                    "• Texto: ODT, DOCX, TXT\n• Hojas de cálculo: ODS, XLSX, CSV\n• Presentaciones: ODP, PPTX\n• Exportación directa: PDF",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "Motor OOXML y OpenDocument 1.3 desarrollado para Android con privacidad local.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) { Text("Aceptar") }
+        }
+    )
+}

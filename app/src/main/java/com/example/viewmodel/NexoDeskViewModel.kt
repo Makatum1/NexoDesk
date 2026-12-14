@@ -1,0 +1,753 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.FileProvider
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.DocumentEntity
+import com.example.data.DocumentRepository
+import com.example.data.NexoDeskDatabase
+import com.example.data.UserPreferencesRepository
+import com.example.data.UserSettings
+import com.example.engine.PdfConversionResult
+import com.example.engine.PdfErrorKind
+import com.example.engine.PdfToDocxConverter
+import com.example.engine.ScannedPage
+import com.example.model.CalcWorkbook
+import com.example.model.DocumentFormat
+import com.example.model.ImpressPresentation
+import com.example.model.OfficeModule
+import com.example.model.WriterDocument
+import com.example.ui.theme.AppThemeMode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+
+enum class DocumentFilter(val spanishLabel: String) {
+    ALL("Todos"),
+    RECENT("Recientes"),
+    FAVORITES("Favoritos"),
+    WRITER("Texto"),
+    CALC("Hojas de cálculo"),
+    IMPRESS("Presentaciones"),
+    PDF("PDF")
+}
+
+enum class DocumentSortOrder(val spanishLabel: String) {
+    MODIFIED_DESC("Más recientes"),
+    NAME_ASC("Nombre (A–Z)"),
+    SIZE_DESC("Mayor tamaño"),
+    FORMAT("Formato")
+}
+
+sealed interface ActiveScreen {
+    data object Browser : ActiveScreen
+    data object Templates : ActiveScreen
+    data object Settings : ActiveScreen
+    data object Scanner : ActiveScreen
+    data class WriterEditor(val entity: DocumentEntity) : ActiveScreen
+    data class CalcEditor(val entity: DocumentEntity) : ActiveScreen
+    data class ImpressEditor(val entity: DocumentEntity) : ActiveScreen
+    data class PdfViewer(val entity: DocumentEntity) : ActiveScreen
+}
+
+sealed interface PdfConversionUiState {
+    data object Idle : PdfConversionUiState
+    data class InProgress(
+        val currentPage: Int,
+        val totalPages: Int,
+        val message: String
+    ) : PdfConversionUiState
+
+    data class Error(
+        val kind: PdfErrorKind,
+        val message: String,
+        val sourceEntity: DocumentEntity
+    ) : PdfConversionUiState
+}
+
+data class PendingExport(
+    val entity: DocumentEntity,
+    val asPdf: Boolean
+)
+
+data class BrowserUiState(
+    val documents: List<DocumentEntity> = emptyList(),
+    val searchQuery: String = "",
+    val filter: DocumentFilter = DocumentFilter.ALL,
+    val sortOrder: DocumentSortOrder = DocumentSortOrder.MODIFIED_DESC,
+    val settings: UserSettings = UserSettings(),
+    val isLoading: Boolean = false
+)
+
+class NexoDeskViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val database = NexoDeskDatabase.getInstance(application)
+    private val repository = DocumentRepository(application, database.documentDao())
+    private val preferences = UserPreferencesRepository(application)
+
+    private val _searchQuery = MutableStateFlow("")
+    private val _filter = MutableStateFlow(DocumentFilter.ALL)
+    private val _sortOrder = MutableStateFlow(DocumentSortOrder.MODIFIED_DESC)
+    private val _isLoading = MutableStateFlow(false)
+
+    private val _activeScreen = MutableStateFlow<ActiveScreen>(ActiveScreen.Browser)
+    val activeScreen: StateFlow<ActiveScreen> = _activeScreen.asStateFlow()
+
+    private val _snackbarMessage = MutableStateFlow<String?>(null)
+    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
+    private val _pendingExport = MutableStateFlow<PendingExport?>(null)
+    val pendingExport: StateFlow<PendingExport?> = _pendingExport.asStateFlow()
+
+    private val _pdfConversionState = MutableStateFlow<PdfConversionUiState>(PdfConversionUiState.Idle)
+    val pdfConversionState: StateFlow<PdfConversionUiState> = _pdfConversionState.asStateFlow()
+
+    private val _isSavingScanPdf = MutableStateFlow(false)
+    val isSavingScanPdf: StateFlow<Boolean> = _isSavingScanPdf.asStateFlow()
+
+    private val _scanSaveProgressText = MutableStateFlow("")
+    val scanSaveProgressText: StateFlow<String> = _scanSaveProgressText.asStateFlow()
+
+    // Active Editor States + Undo/Redo stacks
+    private val _writerDoc = MutableStateFlow<WriterDocument?>(null)
+    val writerDoc: StateFlow<WriterDocument?> = _writerDoc.asStateFlow()
+    private val writerUndoStack = ArrayDeque<WriterDocument>()
+    private val writerRedoStack = ArrayDeque<WriterDocument>()
+
+    private val _calcWorkbook = MutableStateFlow<CalcWorkbook?>(null)
+    val calcWorkbook: StateFlow<CalcWorkbook?> = _calcWorkbook.asStateFlow()
+    private val calcUndoStack = ArrayDeque<CalcWorkbook>()
+    private val calcRedoStack = ArrayDeque<CalcWorkbook>()
+
+    private val _impressPresentation = MutableStateFlow<ImpressPresentation?>(null)
+    val impressPresentation: StateFlow<ImpressPresentation?> = _impressPresentation.asStateFlow()
+    private val impressUndoStack = ArrayDeque<ImpressPresentation>()
+    private val impressRedoStack = ArrayDeque<ImpressPresentation>()
+
+    private val _hasUnsavedChanges = MutableStateFlow(false)
+    val hasUnsavedChanges: StateFlow<Boolean> = _hasUnsavedChanges.asStateFlow()
+
+    private val _canUndo = MutableStateFlow(false)
+    val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
+
+    private val _canRedo = MutableStateFlow(false)
+    val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
+
+    val settingsFlow: StateFlow<UserSettings> = preferences.settings.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = UserSettings()
+    )
+
+    val browserState: StateFlow<BrowserUiState> = combine(
+        repository.documentsFlow,
+        _searchQuery,
+        _filter,
+        _sortOrder,
+        preferences.settings,
+        _isLoading
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val allDocs = values[0] as List<DocumentEntity>
+        val query = values[1] as String
+        val filter = values[2] as DocumentFilter
+        val sort = values[3] as DocumentSortOrder
+        val settings = values[4] as UserSettings
+        val loading = values[5] as Boolean
+
+        val filtered = allDocs.filter { doc ->
+            val matchesFilter = when (filter) {
+                DocumentFilter.ALL -> true
+                DocumentFilter.RECENT -> true
+                DocumentFilter.FAVORITES -> doc.isFavorite
+                DocumentFilter.WRITER -> doc.module == OfficeModule.WRITER && doc.format != DocumentFormat.PDF
+                DocumentFilter.CALC -> doc.module == OfficeModule.CALC
+                DocumentFilter.IMPRESS -> doc.module == OfficeModule.IMPRESS
+                DocumentFilter.PDF -> doc.format == DocumentFormat.PDF
+            }
+            val matchesQuery = query.isBlank() ||
+                doc.title.contains(query, ignoreCase = true) ||
+                doc.formatExtension.contains(query, ignoreCase = true) ||
+                doc.previewSnippet.contains(query, ignoreCase = true)
+            matchesFilter && matchesQuery
+        }
+
+        val sorted = when (sort) {
+            DocumentSortOrder.MODIFIED_DESC -> filtered.sortedByDescending { it.lastModified }
+            DocumentSortOrder.NAME_ASC -> filtered.sortedBy { it.title.lowercase() }
+            DocumentSortOrder.SIZE_DESC -> filtered.sortedByDescending { it.sizeBytes }
+            DocumentSortOrder.FORMAT -> filtered.sortedBy { it.formatExtension }
+        }
+
+        val finalDocs = if (filter == DocumentFilter.RECENT) sorted.take(10) else sorted
+
+        BrowserUiState(
+            documents = finalDocs,
+            searchQuery = query,
+            filter = filter,
+            sortOrder = sort,
+            settings = settings,
+            isLoading = loading
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = BrowserUiState(isLoading = true)
+    )
+
+    init {
+        viewModelScope.launch {
+            repository.ensureStarterDocuments(settingsFlow.value.authorName)
+        }
+    }
+
+    fun consumeSnackbar() {
+        _snackbarMessage.value = null
+    }
+
+    fun postMessage(msg: String) {
+        _snackbarMessage.value = msg
+    }
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun setFilter(filter: DocumentFilter) {
+        _filter.value = filter
+    }
+
+    fun setSortOrder(order: DocumentSortOrder) {
+        _sortOrder.value = order
+    }
+
+    fun toggleGridView() {
+        viewModelScope.launch {
+            preferences.setGridView(!settingsFlow.value.isGridView)
+        }
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        viewModelScope.launch { preferences.setThemeMode(mode) }
+    }
+
+    fun setPreferOdf(preferOdf: Boolean) {
+        viewModelScope.launch { preferences.setPreferOdfFormat(preferOdf) }
+    }
+
+    fun setAutoSave(enabled: Boolean) {
+        viewModelScope.launch { preferences.setAutoSaveEnabled(enabled) }
+    }
+
+    fun setAuthorName(name: String) {
+        viewModelScope.launch { preferences.setAuthorName(name) }
+    }
+
+    fun setShowFormattingMarks(show: Boolean) {
+        viewModelScope.launch { preferences.setShowFormattingMarks(show) }
+    }
+
+    fun navigateToBrowser() {
+        viewModelScope.launch {
+            if (_hasUnsavedChanges.value && settingsFlow.value.autoSaveEnabled) {
+                saveActiveDocument(silent = true)
+            }
+            _activeScreen.value = ActiveScreen.Browser
+            _writerDoc.value = null
+            _calcWorkbook.value = null
+            _impressPresentation.value = null
+            _hasUnsavedChanges.value = false
+            clearUndoRedo()
+        }
+    }
+
+    fun discardAndNavigateToBrowser() {
+        _activeScreen.value = ActiveScreen.Browser
+        _writerDoc.value = null
+        _calcWorkbook.value = null
+        _impressPresentation.value = null
+        _hasUnsavedChanges.value = false
+        clearUndoRedo()
+    }
+
+    fun navigateToTemplates() {
+        _activeScreen.value = ActiveScreen.Templates
+    }
+
+    fun navigateToSettings() {
+        _activeScreen.value = ActiveScreen.Settings
+    }
+
+    fun navigateToScanner() {
+        _activeScreen.value = ActiveScreen.Scanner
+    }
+
+    fun saveScannedPdf(
+        title: String,
+        pages: List<ScannedPage>,
+        convertToDocxAfter: Boolean
+    ) {
+        if (pages.isEmpty() || _isSavingScanPdf.value) return
+        viewModelScope.launch {
+            _isSavingScanPdf.value = true
+            _scanSaveProgressText.value = "Preparando páginas escaneadas…"
+            runCatching {
+                repository.saveScannedPdfDocument(title, pages) { current, total ->
+                    _scanSaveProgressText.value = "Procesando página $current de $total…"
+                }
+            }.onSuccess { savedPdf ->
+                _isSavingScanPdf.value = false
+                _scanSaveProgressText.value = ""
+                _snackbarMessage.value = "PDF escaneado guardado: ${savedPdf.title}.pdf"
+                openDocument(savedPdf)
+                if (convertToDocxAfter) {
+                    convertPdfToDocx(savedPdf)
+                }
+            }.onFailure { err ->
+                _isSavingScanPdf.value = false
+                _scanSaveProgressText.value = ""
+                _snackbarMessage.value = "Error al guardar el escaneo: ${err.localizedMessage ?: "error inesperado"}"
+            }
+        }
+    }
+
+    fun switchToModule(module: OfficeModule) {
+        viewModelScope.launch {
+            if (_hasUnsavedChanges.value && settingsFlow.value.autoSaveEnabled) {
+                saveActiveDocument(silent = true)
+            }
+            val existing = browserState.value.documents
+                .filter { it.module == module && it.format != DocumentFormat.PDF }
+                .maxByOrNull { it.lastModified }
+            if (existing != null) {
+                openDocument(existing)
+            } else {
+                val preferOdf = settingsFlow.value.preferOdfFormat
+                val fmt = if (preferOdf) module.defaultOdfFormat else module.defaultMsFormat
+                val defaultTitle = when (module) {
+                    OfficeModule.WRITER -> "Documento sin título"
+                    OfficeModule.CALC -> "Hoja de cálculo"
+                    OfficeModule.IMPRESS -> "Presentación sin título"
+                }
+                createNewDocument(module, defaultTitle, fmt)
+            }
+        }
+    }
+
+    fun updateActiveTitle(newTitle: String) {
+        val clean = newTitle.ifBlank { "Sin título" }
+        when (val screen = _activeScreen.value) {
+            is ActiveScreen.WriterEditor -> {
+                _writerDoc.update { it?.copy(title = clean) }
+                _activeScreen.value = ActiveScreen.WriterEditor(screen.entity.copy(title = clean))
+                _hasUnsavedChanges.value = true
+            }
+            is ActiveScreen.CalcEditor -> {
+                _calcWorkbook.update { it?.copy(title = clean) }
+                _activeScreen.value = ActiveScreen.CalcEditor(screen.entity.copy(title = clean))
+                _hasUnsavedChanges.value = true
+            }
+            is ActiveScreen.ImpressEditor -> {
+                _impressPresentation.update { it?.copy(title = clean) }
+                _activeScreen.value = ActiveScreen.ImpressEditor(screen.entity.copy(title = clean))
+                _hasUnsavedChanges.value = true
+            }
+            else -> Unit
+        }
+    }
+
+    fun createNewDocument(
+        module: OfficeModule,
+        title: String,
+        format: DocumentFormat,
+        templateId: String = defaultTemplateFor(module)
+    ) {
+        viewModelScope.launch {
+            _isLoading.value = true
+            runCatching {
+                val created = repository.createFromTemplate(
+                    templateId = templateId,
+                    title = title,
+                    format = format,
+                    author = settingsFlow.value.authorName
+                )
+                openDocument(created)
+            }.onFailure {
+                _snackbarMessage.value = "Error al crear el documento: ${it.localizedMessage}"
+            }
+            _isLoading.value = false
+        }
+    }
+
+    fun openDocument(entity: DocumentEntity) {
+        viewModelScope.launch {
+            _isLoading.value = true
+            clearUndoRedo()
+            _hasUnsavedChanges.value = false
+            runCatching {
+                if (entity.format == DocumentFormat.PDF) {
+                    _activeScreen.value = ActiveScreen.PdfViewer(entity)
+                } else {
+                    when (entity.module) {
+                        OfficeModule.WRITER -> {
+                            _writerDoc.value = repository.loadWriterDocument(entity)
+                            _activeScreen.value = ActiveScreen.WriterEditor(entity)
+                        }
+                        OfficeModule.CALC -> {
+                            _calcWorkbook.value = repository.loadCalcWorkbook(entity)
+                            _activeScreen.value = ActiveScreen.CalcEditor(entity)
+                        }
+                        OfficeModule.IMPRESS -> {
+                            _impressPresentation.value = repository.loadImpressPresentation(entity)
+                            _activeScreen.value = ActiveScreen.ImpressEditor(entity)
+                        }
+                    }
+                }
+            }.onFailure {
+                _snackbarMessage.value = "No se pudo abrir «${entity.title}»: ${it.localizedMessage}"
+            }
+            _isLoading.value = false
+        }
+    }
+
+    fun importExternalUri(uri: Uri) {
+        viewModelScope.launch {
+            _isLoading.value = true
+            runCatching {
+                val imported = repository.importFromUri(uri)
+                _snackbarMessage.value = "Archivo importado: ${imported.title}.${imported.formatExtension}"
+                openDocument(imported)
+            }.onFailure {
+                _snackbarMessage.value = "No se pudo abrir el archivo: ${it.localizedMessage}"
+            }
+            _isLoading.value = false
+        }
+    }
+
+    // ==================== WRITER MUTATIONS ====================
+
+    fun updateWriterDocument(transform: (WriterDocument) -> WriterDocument) {
+        val current = _writerDoc.value ?: return
+        val next = transform(current)
+        if (next == current) return
+        if (writerUndoStack.size >= 40) writerUndoStack.removeFirst()
+        writerUndoStack.addLast(current)
+        writerRedoStack.clear()
+        _writerDoc.value = next
+        _hasUnsavedChanges.value = true
+        syncUndoRedoFlags()
+    }
+
+    // ==================== CALC MUTATIONS ====================
+
+    fun updateCalcWorkbook(transform: (CalcWorkbook) -> CalcWorkbook) {
+        val current = _calcWorkbook.value ?: return
+        val next = transform(current)
+        if (next == current) return
+        if (calcUndoStack.size >= 40) calcUndoStack.removeFirst()
+        calcUndoStack.addLast(current)
+        calcRedoStack.clear()
+        _calcWorkbook.value = next
+        _hasUnsavedChanges.value = true
+        syncUndoRedoFlags()
+    }
+
+    // ==================== IMPRESS MUTATIONS ====================
+
+    fun updateImpressPresentation(transform: (ImpressPresentation) -> ImpressPresentation) {
+        val current = _impressPresentation.value ?: return
+        val next = transform(current)
+        if (next == current) return
+        if (impressUndoStack.size >= 40) impressUndoStack.removeFirst()
+        impressUndoStack.addLast(current)
+        impressRedoStack.clear()
+        _impressPresentation.value = next
+        _hasUnsavedChanges.value = true
+        syncUndoRedoFlags()
+    }
+
+    fun undo() {
+        when (_activeScreen.value) {
+            is ActiveScreen.WriterEditor -> {
+                val prev = writerUndoStack.removeLastOrNull() ?: return
+                _writerDoc.value?.let { writerRedoStack.addLast(it) }
+                _writerDoc.value = prev
+                _hasUnsavedChanges.value = true
+            }
+            is ActiveScreen.CalcEditor -> {
+                val prev = calcUndoStack.removeLastOrNull() ?: return
+                _calcWorkbook.value?.let { calcRedoStack.addLast(it) }
+                _calcWorkbook.value = prev
+                _hasUnsavedChanges.value = true
+            }
+            is ActiveScreen.ImpressEditor -> {
+                val prev = impressUndoStack.removeLastOrNull() ?: return
+                _impressPresentation.value?.let { impressRedoStack.addLast(it) }
+                _impressPresentation.value = prev
+                _hasUnsavedChanges.value = true
+            }
+            else -> Unit
+        }
+        syncUndoRedoFlags()
+    }
+
+    fun redo() {
+        when (_activeScreen.value) {
+            is ActiveScreen.WriterEditor -> {
+                val next = writerRedoStack.removeLastOrNull() ?: return
+                _writerDoc.value?.let { writerUndoStack.addLast(it) }
+                _writerDoc.value = next
+                _hasUnsavedChanges.value = true
+            }
+            is ActiveScreen.CalcEditor -> {
+                val next = calcRedoStack.removeLastOrNull() ?: return
+                _calcWorkbook.value?.let { calcUndoStack.addLast(it) }
+                _calcWorkbook.value = next
+                _hasUnsavedChanges.value = true
+            }
+            is ActiveScreen.ImpressEditor -> {
+                val next = impressRedoStack.removeLastOrNull() ?: return
+                _impressPresentation.value?.let { impressUndoStack.addLast(it) }
+                _impressPresentation.value = next
+                _hasUnsavedChanges.value = true
+            }
+            else -> Unit
+        }
+        syncUndoRedoFlags()
+    }
+
+    fun saveActiveDocument(silent: Boolean = false) {
+        viewModelScope.launch {
+            runCatching {
+                when (val screen = _activeScreen.value) {
+                    is ActiveScreen.WriterEditor -> {
+                        val doc = _writerDoc.value ?: return@launch
+                        val updated = repository.saveWriterDocument(screen.entity, doc)
+                        _activeScreen.value = ActiveScreen.WriterEditor(updated)
+                    }
+                    is ActiveScreen.CalcEditor -> {
+                        val wb = _calcWorkbook.value ?: return@launch
+                        val updated = repository.saveCalcWorkbook(screen.entity, wb)
+                        _activeScreen.value = ActiveScreen.CalcEditor(updated)
+                    }
+                    is ActiveScreen.ImpressEditor -> {
+                        val pres = _impressPresentation.value ?: return@launch
+                        val updated = repository.saveImpressPresentation(screen.entity, pres)
+                        _activeScreen.value = ActiveScreen.ImpressEditor(updated)
+                    }
+                    else -> return@launch
+                }
+                _hasUnsavedChanges.value = false
+                if (!silent) _snackbarMessage.value = "Documento guardado correctamente"
+            }.onFailure {
+                _snackbarMessage.value = "Error al guardar: ${it.localizedMessage}"
+            }
+        }
+    }
+
+    fun convertActiveOrSelectedDocument(entity: DocumentEntity, targetFormat: DocumentFormat, openConverted: Boolean = false) {
+        if (entity.format == DocumentFormat.PDF && targetFormat == DocumentFormat.DOCX) {
+            convertPdfToDocx(entity)
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                if (_hasUnsavedChanges.value) saveActiveDocument(silent = true)
+                val converted = repository.convertDocumentFormat(entity, targetFormat)
+                _snackbarMessage.value = "Convertido a .${targetFormat.extension.uppercase()}: ${converted.title}"
+                if (openConverted) openDocument(converted)
+            }.onFailure {
+                _snackbarMessage.value = "No se pudo convertir el formato: ${it.localizedMessage}"
+            }
+        }
+    }
+
+    fun convertPdfToDocx(entity: DocumentEntity) {
+        if (_pdfConversionState.value is PdfConversionUiState.InProgress) return
+        viewModelScope.launch {
+            _pdfConversionState.value = PdfConversionUiState.InProgress(
+                currentPage = 0,
+                totalPages = 0,
+                message = "Preparando documento PDF…"
+            )
+            val result = PdfToDocxConverter.convertPdfToWriterDocument(
+                context = getApplication(),
+                pdfFile = File(entity.filePath),
+                title = entity.title,
+                author = settingsFlow.value.authorName,
+                mediaDir = repository.mediaDir,
+                onProgress = { prog ->
+                    _pdfConversionState.value = PdfConversionUiState.InProgress(
+                        currentPage = prog.currentPage,
+                        totalPages = prog.totalPages,
+                        message = prog.message
+                    )
+                }
+            )
+            when (result) {
+                is PdfConversionResult.Success -> {
+                    runCatching {
+                        val savedDocx = repository.saveConvertedDocxDocument(entity, result.document)
+                        _pdfConversionState.value = PdfConversionUiState.Idle
+                        val ocrNote = if (result.ocrPages > 0) " • ${result.ocrPages} pág. OCR" else ""
+                        _snackbarMessage.value =
+                            "Exportado a DOCX (${result.pageCount} págs., ${result.imageCount} imág.$ocrNote)"
+                        openDocument(savedDocx)
+                    }.onFailure { err ->
+                        _pdfConversionState.value = PdfConversionUiState.Error(
+                            kind = PdfErrorKind.UNKNOWN,
+                            message = "No se pudo guardar el archivo DOCX: ${err.localizedMessage ?: "error de escritura"}",
+                            sourceEntity = entity
+                        )
+                    }
+                }
+
+                is PdfConversionResult.Error -> {
+                    _pdfConversionState.value = PdfConversionUiState.Error(
+                        kind = result.kind,
+                        message = result.message,
+                        sourceEntity = entity
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissPdfConversionError() {
+        _pdfConversionState.value = PdfConversionUiState.Idle
+    }
+
+    fun renameActivePdf(entity: DocumentEntity, newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            repository.renameDocument(entity, clean)
+            val screen = _activeScreen.value
+            if (screen is ActiveScreen.PdfViewer && screen.entity.id == entity.id) {
+                _activeScreen.value = ActiveScreen.PdfViewer(screen.entity.copy(title = clean))
+            }
+            _snackbarMessage.value = "Renombrado a «$clean»"
+        }
+    }
+
+    fun requestExport(entity: DocumentEntity, asPdf: Boolean) {
+        viewModelScope.launch {
+            if (_hasUnsavedChanges.value) saveActiveDocument(silent = true)
+            _pendingExport.value = PendingExport(entity, asPdf)
+        }
+    }
+
+    fun clearPendingExport() {
+        _pendingExport.value = null
+    }
+
+    fun completeExportToUri(uri: Uri) {
+        val pending = _pendingExport.value ?: return
+        _pendingExport.value = null
+        viewModelScope.launch {
+            runCatching {
+                if (pending.asPdf) {
+                    repository.exportPdfToUri(pending.entity, uri)
+                    _snackbarMessage.value = "PDF exportado correctamente"
+                } else {
+                    repository.exportToUri(pending.entity, uri)
+                    _snackbarMessage.value = "Archivo guardado en el dispositivo"
+                }
+            }.onFailure {
+                _snackbarMessage.value = "Error al exportar: ${it.localizedMessage}"
+            }
+        }
+    }
+
+    fun buildShareIntent(entity: DocumentEntity, asPdf: Boolean, onIntentReady: (Intent) -> Unit) {
+        viewModelScope.launch {
+            runCatching {
+                if (_hasUnsavedChanges.value) saveActiveDocument(silent = true)
+                val file: File = if (asPdf) repository.exportPdfFile(entity) else File(entity.filePath)
+                val ctx = getApplication<Application>()
+                val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+                val mime = if (asPdf) "application/pdf" else entity.format.mimeType
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = mime
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, entity.title)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                onIntentReady(Intent.createChooser(intent, if (asPdf) "Compartir PDF" else "Compartir documento"))
+            }.onFailure {
+                _snackbarMessage.value = "No se pudo compartir: ${it.localizedMessage}"
+            }
+        }
+    }
+
+    fun toggleFavorite(entity: DocumentEntity) {
+        viewModelScope.launch { repository.toggleFavorite(entity) }
+    }
+
+    fun renameDocument(entity: DocumentEntity, newTitle: String) {
+        viewModelScope.launch {
+            repository.renameDocument(entity, newTitle)
+            _snackbarMessage.value = "Renombrado a «$newTitle»"
+        }
+    }
+
+    fun duplicateDocument(entity: DocumentEntity) {
+        viewModelScope.launch {
+            repository.duplicateDocument(entity)
+            _snackbarMessage.value = "Copia creada correctamente"
+        }
+    }
+
+    fun deleteDocument(entity: DocumentEntity) {
+        viewModelScope.launch {
+            repository.deleteDocument(entity)
+            _snackbarMessage.value = "Documento eliminado"
+        }
+    }
+
+    private fun clearUndoRedo() {
+        writerUndoStack.clear()
+        writerRedoStack.clear()
+        calcUndoStack.clear()
+        calcRedoStack.clear()
+        impressUndoStack.clear()
+        impressRedoStack.clear()
+        syncUndoRedoFlags()
+    }
+
+    private fun syncUndoRedoFlags() {
+        when (_activeScreen.value) {
+            is ActiveScreen.WriterEditor -> {
+                _canUndo.value = writerUndoStack.isNotEmpty()
+                _canRedo.value = writerRedoStack.isNotEmpty()
+            }
+            is ActiveScreen.CalcEditor -> {
+                _canUndo.value = calcUndoStack.isNotEmpty()
+                _canRedo.value = calcRedoStack.isNotEmpty()
+            }
+            is ActiveScreen.ImpressEditor -> {
+                _canUndo.value = impressUndoStack.isNotEmpty()
+                _canRedo.value = impressRedoStack.isNotEmpty()
+            }
+            else -> {
+                _canUndo.value = false
+                _canRedo.value = false
+            }
+        }
+    }
+
+    private fun defaultTemplateFor(module: OfficeModule): String = when (module) {
+        OfficeModule.WRITER -> "writer_blank"
+        OfficeModule.CALC -> "calc_blank"
+        OfficeModule.IMPRESS -> "impress_blank"
+    }
+}

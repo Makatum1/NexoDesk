@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="nexodesk_docs" path="NexoDeskDocuments/" />
+    <cache-path name="nexodesk_exports" path="exports/" />
+    <cache-path name="nexodesk_scans" path="scans/" />
+</paths>

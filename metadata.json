@@ -1,0 +1,6 @@
+{
+  "name": "NexoDesk",
+  "description": "Suite ofimática completa en español para Android con edición de documentos de texto, hojas de cálculo y presentaciones compatibles con Microsoft Office y ODF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
