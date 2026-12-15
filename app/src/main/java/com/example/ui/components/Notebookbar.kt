@@ -30,10 +30,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.ViewSidebar
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.ViewSidebar
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -188,7 +189,7 @@ fun NexoDeskNotebookHeader(
                     onClick = onRedo
                 )
                 OfficeToolbarButton(
-                    icon = Icons.Filled.ViewSidebar,
+                    icon = Icons.AutoMirrored.Filled.ViewSidebar,
                     contentDescription = "Panel lateral derecho",
                     accentColor = accentColor,
                     active = sidebarOpen,
@@ -467,7 +468,8 @@ fun RibbonPillButton(
 }
 
 /**
- * Barra de estado inferior con información contextual del módulo activo y slider de zoom (50% - 200%).
+ * Barra de estado inferior con información contextual del módulo activo y slider de zoom (50 % - 300 %)
+ * con botón puntual de restablecimiento al 100 % sin bloquear gestos posteriores.
  */
 @Composable
 fun OfficeStatusBarWithZoom(
@@ -487,10 +489,10 @@ fun OfficeStatusBarWithZoom(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(34.dp)
+                    .height(36.dp)
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = statusText,
@@ -513,16 +515,50 @@ fun OfficeStatusBarWithZoom(
                             activeTrackColor = accentColor
                         ),
                         modifier = Modifier
-                            .width(96.dp)
+                            .width(86.dp)
                             .testTag("status_zoom_slider")
                     )
                     Text(
-                        text = "${zoomPercent.roundToInt()}%",
+                        text = "${zoomPercent.roundToInt()} %",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = accentColor,
-                        modifier = Modifier.width(42.dp)
+                        maxLines = 1
                     )
+                    Surface(
+                        onClick = { onZoomChange(100f) },
+                        shape = RoundedCornerShape(5.dp),
+                        color = if (kotlin.math.abs(zoomPercent - 100f) < 0.5f) {
+                            accentColor.copy(alpha = 0.14f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLowest
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            accentColor.copy(alpha = if (kotlin.math.abs(zoomPercent - 100f) < 0.5f) 0.55f else 0.35f)
+                        ),
+                        modifier = Modifier.testTag("status_zoom_reset_100")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.RestartAlt,
+                                contentDescription = "Restablecer zoom al 100 %",
+                                tint = accentColor,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "100 %",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = accentColor,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }

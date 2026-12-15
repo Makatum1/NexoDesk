@@ -74,7 +74,7 @@ object NexoDeskAiEngine {
             append("\n\nResponde directamente con el resultado útil, sin rodeos innecesarios.")
         }
         requestCompletion(
-            systemPrompt = "Eres el asistente ofimático de NexoDesk. Respondes con precisión, claridad y en español salvo que se pida otro idioma.",
+            systemPrompt = "Eres el asistente ofimático de NexoDesk (España). Trabaja siempre por defecto con el sistema métrico decimal (m, km, cm, mm, g, kg, t, L, ml, m², ha, °C, km/h, m/s), formato numérico español (coma decimal y punto de miles), moneda detrás (12,50 €), porcentajes con espacio (20 %) y fechas DD/MM/AAAA (hora 24h). Si el usuario pide explícitamente unidades imperiales, respétalo mostrando el equivalente métrico entre paréntesis. Responde con precisión en español salvo que se pida otro idioma.",
             userPrompt = prompt
         )
     }
@@ -98,7 +98,7 @@ object NexoDeskAiEngine {
             )
         }
         requestCompletion(
-            systemPrompt = "Eres un experto en hojas de cálculo (Excel/Calc). Responde de forma concisa y precisa.",
+            systemPrompt = "Eres un experto en hojas de cálculo (Excel/Calc en español es-ES). Usa siempre ';' como separador de argumentos en fórmulas, ',' como decimal, '.' para miles, unidades métricas y formato de fecha DD/MM/AAAA. Responde de forma concisa y precisa.",
             userPrompt = prompt
         )
     }
@@ -116,7 +116,7 @@ object NexoDeskAiEngine {
         """.trimIndent()
 
         requestCompletion(
-            systemPrompt = "Eres un diseñador experto de presentaciones corporativas. Responde únicamente con JSON válido.",
+            systemPrompt = "Eres un diseñador experto de presentaciones corporativas en español. Usa unidades métricas, formatos españoles de fecha y moneda (€ detrás). Responde únicamente con JSON válido.",
             userPrompt = prompt
         ).mapCatching { raw ->
             parseSlidesJson(raw)

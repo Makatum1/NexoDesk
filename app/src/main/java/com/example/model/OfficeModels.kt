@@ -4,13 +4,25 @@ import java.util.UUID
 
 enum class OfficeModule(
     val spanishName: String,
-    val shortSpanishName: String,
-    val defaultOdfFormat: DocumentFormat,
-    val defaultMsFormat: DocumentFormat
+    val shortSpanishName: String
 ) {
-    WRITER("Documento de texto", "Texto", DocumentFormat.ODT, DocumentFormat.DOCX),
-    CALC("Hoja de cálculo", "Cálculo", DocumentFormat.ODS, DocumentFormat.XLSX),
-    IMPRESS("Presentación", "Presentación", DocumentFormat.ODP, DocumentFormat.PPTX)
+    WRITER("Documento de texto", "Texto"),
+    CALC("Hoja de cálculo", "Cálculo"),
+    IMPRESS("Presentación", "Presentación");
+
+    val defaultOdfFormat: DocumentFormat
+        get() = when (this) {
+            WRITER -> DocumentFormat.ODT
+            CALC -> DocumentFormat.ODS
+            IMPRESS -> DocumentFormat.ODP
+        }
+
+    val defaultMsFormat: DocumentFormat
+        get() = when (this) {
+            WRITER -> DocumentFormat.DOCX
+            CALC -> DocumentFormat.XLSX
+            IMPRESS -> DocumentFormat.PPTX
+        }
 }
 
 enum class DocumentFormat(
@@ -97,9 +109,15 @@ enum class DocumentFormat(
     }
 
     companion object {
+        fun defaultFormatFor(module: OfficeModule, useOdfByDefault: Boolean): DocumentFormat =
+            if (useOdfByDefault) module.defaultOdfFormat else module.defaultMsFormat
+
+        fun defaultExtensionFor(module: OfficeModule, useOdfByDefault: Boolean): String =
+            defaultFormatFor(module, useOdfByDefault).extension
+
         fun fromExtension(ext: String): DocumentFormat {
             val clean = ext.trim().lowercase().removePrefix(".")
-            return entries.firstOrNull { it.extension == clean } ?: ODT
+            return entries.firstOrNull { it.extension == clean } ?: DOCX
         }
 
         fun fromFileName(fileName: String): DocumentFormat {
@@ -147,9 +165,35 @@ enum class PageOrientation(val spanishLabel: String) {
     LANDSCAPE("Horizontal")
 }
 
-enum class PageSizeOption(val spanishLabel: String) {
-    A4("A4 (21 × 29,7 cm)"),
-    LETTER("Carta (21,6 × 27,9 cm)")
+enum class PageSizeOption(
+    val shortLabel: String,
+    val spanishLabel: String,
+    val portraitWidthMm: Float,
+    val portraitHeightMm: Float
+) {
+    A4("A4", "A4 (21 × 29,7 cm)", 210f, 297f),
+    A5("A5", "A5 (14,8 × 21 cm)", 148f, 210f),
+    LETTER("Carta", "Carta (21,6 × 27,9 cm)", 215.9f, 279.4f),
+    OFICIO("Oficio", "Oficio (21,6 × 33 cm)", 215.9f, 330f),
+    LEGAL("Legal", "Legal (21,6 × 35,6 cm)", 215.9f, 355.6f),
+    EXECUTIVE("Ejecutivo", "Ejecutivo (18,4 × 26,7 cm)", 184.1f, 266.7f);
+
+    fun widthMm(orientation: PageOrientation): Float =
+        if (orientation == PageOrientation.PORTRAIT) portraitWidthMm else portraitHeightMm
+
+    fun heightMm(orientation: PageOrientation): Float =
+        if (orientation == PageOrientation.PORTRAIT) portraitHeightMm else portraitWidthMm
+
+    fun widthPt(orientation: PageOrientation): Float = widthMm(orientation) * 72f / 25.4f
+
+    fun heightPt(orientation: PageOrientation): Float = heightMm(orientation) * 72f / 25.4f
+
+    fun widthTwips(orientation: PageOrientation): Int = (widthMm(orientation) * 1440f / 25.4f).toInt()
+
+    fun heightTwips(orientation: PageOrientation): Int = (heightMm(orientation) * 1440f / 25.4f).toInt()
+
+    fun aspectRatio(orientation: PageOrientation): Float =
+        widthMm(orientation) / heightMm(orientation).coerceAtLeast(1f)
 }
 
 data class WriterTextStyle(
@@ -158,12 +202,21 @@ data class WriterTextStyle(
     val underline: Boolean = false,
     val strikethrough: Boolean = false,
     val fontSizeSp: Float = 14f,
-    val fontFamilyName: String = "Inter",
+    val fontFamilyName: String = "Roboto",
     val textColorHex: String = "#171C24",
     val highlightColorHex: String? = null,
     val align: TextAlignOption = TextAlignOption.LEFT,
     val lineSpacingMultiplier: Float = 1.35f,
     val indentLevel: Int = 0
+)
+
+/**
+ * Intervalo de formato de carácter exacto dentro de un párrafo [start, end).
+ */
+data class WriterCharacterSpan(
+    val start: Int,
+    val end: Int,
+    val style: WriterTextStyle
 )
 
 sealed interface WriterBlock {
@@ -173,7 +226,8 @@ sealed interface WriterBlock {
         override val id: String = UUID.randomUUID().toString(),
         val text: String = "",
         val kind: ParagraphKind = ParagraphKind.NORMAL,
-        val style: WriterTextStyle = WriterTextStyle()
+        val style: WriterTextStyle = WriterTextStyle(),
+        val spans: List<WriterCharacterSpan> = emptyList()
     ) : WriterBlock
 
     data class Table(
@@ -227,7 +281,7 @@ data class WriterDocument(
     val columnCount: Int = 1,
     val headerText: String = "",
     val footerText: String = "",
-    val showPageNumbers: Boolean = true,
+    val showPageNumbers: Boolean = false,
     val trackChangesEnabled: Boolean = false,
     val trackedChanges: List<TrackedChangeEntry> = emptyList()
 ) {

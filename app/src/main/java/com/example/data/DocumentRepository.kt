@@ -59,7 +59,7 @@ class DocumentRepository(
         createFromTemplate(
             templateId = "writer_minutes",
             title = "Bienvenida y Acta NexoDesk",
-            format = DocumentFormat.ODT,
+            format = DocumentFormat.DOCX,
             author = author
         )
         createFromTemplate(
@@ -156,7 +156,7 @@ class DocumentRepository(
     }
 
     suspend fun importFromUri(uri: Uri): DocumentEntity = withContext(Dispatchers.IO) {
-        val originalName = resolveDisplayName(uri) ?: "Documento_importado.odt"
+        val originalName = resolveDisplayName(uri) ?: "Documento_importado.docx"
         val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
         val ext = originalName.substringAfterLast('.', "").lowercase()
         val isImage = mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "bmp")

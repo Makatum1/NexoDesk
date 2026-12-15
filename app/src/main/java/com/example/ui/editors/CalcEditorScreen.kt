@@ -6,9 +6,11 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +33,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.filled.FormatAlignRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.MergeType
+import androidx.compose.material.icons.automirrored.filled.NoteAdd
+import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.automirrored.filled.WrapText
 import androidx.compose.material.icons.filled.Add
@@ -43,6 +50,8 @@ import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.BorderAll
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Euro
 import androidx.compose.material.icons.filled.FilterAlt
 import androidx.compose.material.icons.filled.FolderOpen
@@ -53,16 +62,15 @@ import androidx.compose.material.icons.filled.FormatColorText
 import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FormatUnderlined
 import androidx.compose.material.icons.filled.Functions
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.MergeType
-import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Percent
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.PivotTableChart
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.Rule
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -72,14 +80,18 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -96,6 +108,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
@@ -106,6 +120,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.DocumentEntity
+import com.example.engine.CalcDeleteImpact
+import com.example.engine.CalcSheetOperations
+import com.example.engine.CalcStructuralEditResult
 import com.example.engine.FormulaEngine
 import com.example.model.CalcCell
 import com.example.model.CalcChartSpec
@@ -116,6 +133,7 @@ import com.example.model.CellCoord
 import com.example.model.CellNumberFormat
 import com.example.model.CellStyle
 import com.example.model.DocumentFormat
+import com.example.model.EsFormat
 import com.example.model.OfficeModule
 import com.example.model.TextAlignOption
 import com.example.ui.components.CalcAiAssistantDialog
@@ -132,6 +150,7 @@ import com.example.ui.components.SidebarSectionHeader
 import com.example.ui.components.ZoomPercentageIndicatorOverlay
 import com.example.ui.components.detectTwoFingerPinchZoom
 import com.example.ui.components.parseHexColor
+import com.example.ui.components.visualZoomLayout
 import com.example.ui.theme.CalcGreen
 import com.example.ui.theme.CellHeaderBgDark
 import com.example.ui.theme.CellHeaderBgLight
@@ -140,8 +159,11 @@ import com.example.ui.theme.GridLineDark
 import com.example.ui.theme.GridLineLight
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import kotlinx.coroutines.delay
-import java.util.Locale
-import kotlin.math.max
+
+private sealed interface CalcHeaderContext {
+    data class Row(val index: Int) : CalcHeaderContext
+    data class Column(val index: Int) : CalcHeaderContext
+}
 
 private val CALC_TABS = listOf("Archivo", "Inicio", "Insertar", "Datos")
 private val CALC_TEXT_COLORS = listOf("#171C24", "#107C41", "#0066CC", "#D24726", "#B91C1C", "#6D28D9")
@@ -151,6 +173,7 @@ private val CHART_SERIES_COLORS = listOf(
     Color(0xFF0891B2), Color(0xFFD97706), Color(0xFFDB2777)
 )
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun CalcEditorScreen(
     entity: DocumentEntity,
@@ -221,6 +244,11 @@ fun CalcEditorScreen(
     var showLinkDialog by remember { mutableStateOf(false) }
     var showRenameSheetDialog by remember { mutableStateOf(false) }
     var showCalcAiDialog by remember { mutableStateOf(false) }
+    var headerContextTarget by remember(activeSheet.id) { mutableStateOf<CalcHeaderContext?>(null) }
+    var pendingHeaderDeleteConfirm by remember(activeSheet.id) {
+        mutableStateOf<Pair<CalcHeaderContext, CalcDeleteImpact>?>(null)
+    }
+    val haptic = LocalHapticFeedback.current
 
     fun buildSheetSummaryForAi(): String {
         val entries = activeSheet.cells.entries
@@ -263,6 +291,54 @@ fun CalcEditorScreen(
         }
     }
 
+    fun applyStructuralEdit(result: CalcStructuralEditResult, summary: String) {
+        updateActiveSheet { result.sheet }
+        selectedCoord = result.newSelectedCoord
+        formulaDraft = result.sheet.cells[result.newSelectedCoord]?.rawInput.orEmpty()
+        val detail = when {
+            result.brokenFormulasCount > 0 -> "$summary (${result.brokenFormulasCount} fórmula(s) con #¡REF!)"
+            result.adjustedFormulasCount > 0 -> "$summary • ${result.adjustedFormulasCount} fórmula(s) ajustada(s)"
+            else -> summary
+        }
+        onMessage(detail)
+    }
+
+    fun requestDeleteHeader(target: CalcHeaderContext) {
+        when (target) {
+            is CalcHeaderContext.Row -> {
+                val impact = CalcSheetOperations.analyzeDeleteRow(activeSheet, target.index)
+                if (!impact.canDelete) {
+                    onMessage("No se puede eliminar la única fila de la hoja.")
+                    return
+                }
+                if (impact.hasData || impact.brokenOrUnsafeFormulaCells.isNotEmpty()) {
+                    pendingHeaderDeleteConfirm = target to impact
+                } else {
+                    CalcSheetOperations.deleteRow(activeSheet, target.index, selectedCoord.col)?.let {
+                        applyStructuralEdit(it, "Fila ${target.index + 1} eliminada")
+                    }
+                }
+            }
+            is CalcHeaderContext.Column -> {
+                val impact = CalcSheetOperations.analyzeDeleteColumn(activeSheet, target.index)
+                if (!impact.canDelete) {
+                    onMessage("No se puede eliminar la única columna de la hoja.")
+                    return
+                }
+                if (impact.hasData || impact.brokenOrUnsafeFormulaCells.isNotEmpty()) {
+                    pendingHeaderDeleteConfirm = target to impact
+                } else {
+                    CalcSheetOperations.deleteColumn(activeSheet, target.index, selectedCoord.row)?.let {
+                        applyStructuralEdit(
+                            it,
+                            "Columna ${CellCoord.colIndexToLetter(target.index)} eliminada"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun sortActiveColumn(ascending: Boolean) {
         updateActiveSheet { sheet ->
             val col = selectedCoord.col
@@ -274,18 +350,23 @@ fun CalcEditorScreen(
             }
             if (dataRows.size <= 1) return@updateActiveSheet sheet
 
+            val rowComparator = Comparator<Int> { r1, r2 ->
+                val eval1 = FormulaEngine.evaluateCell(sheet, CellCoord(r1, col))
+                val eval2 = FormulaEngine.evaluateCell(sheet, CellCoord(r2, col))
+                val n1 = eval1.numericValue
+                val n2 = eval2.numericValue
+                when {
+                    n1 != null && n2 != null -> n1.compareTo(n2)
+                    n1 != null -> -1
+                    n2 != null -> 1
+                    else -> eval1.displayValue.lowercase(EsFormat.spanishLocale)
+                        .compareTo(eval2.displayValue.lowercase(EsFormat.spanishLocale))
+                }
+            }
             val sortedRows = if (ascending) {
-                dataRows.sortedBy { r ->
-                    val eval = FormulaEngine.evaluateCell(sheet, CellCoord(r, col))
-                    eval.numericValue?.let { String.format(Locale.US, "%020.4f", it + 1e12) }
-                        ?: eval.displayValue.lowercase()
-                }
+                dataRows.sortedWith(rowComparator)
             } else {
-                dataRows.sortedByDescending { r ->
-                    val eval = FormulaEngine.evaluateCell(sheet, CellCoord(r, col))
-                    eval.numericValue?.let { String.format(Locale.US, "%020.4f", it + 1e12) }
-                        ?: eval.displayValue.lowercase()
-                }
+                dataRows.sortedWith(rowComparator.reversed())
             }
 
             val newCells = sheet.cells.toMutableMap()
@@ -349,7 +430,7 @@ fun CalcEditorScreen(
             totals.forEach { (k, v) ->
                 cells[CellCoord(row, 0)] = CalcCell(k, CellStyle(hasBorder = true))
                 cells[CellCoord(row, 1)] = CalcCell(
-                    String.format(Locale.US, "%.2f", v),
+                    EsFormat.formatNumber(v, decimals = 2, fixedDecimals = true),
                     CellStyle(numberFormat = CellNumberFormat.NUMBER, align = TextAlignOption.RIGHT, hasBorder = true)
                 )
                 row++
@@ -377,8 +458,8 @@ fun CalcEditorScreen(
 
     val horizontalScrollState = rememberScrollState()
     val zoomScale = zoomPercent / 100f
-    val rowCount = max(50, activeSheet.rowCount)
-    val colCount = max(26, activeSheet.colCount)
+    val rowCount = activeSheet.rowCount.coerceAtLeast(1)
+    val colCount = activeSheet.colCount.coerceAtLeast(1)
     val gridLineColor = if (isDarkTheme) GridLineDark else GridLineLight
     val headerBg = if (isDarkTheme) CellHeaderBgDark else CellHeaderBgLight
 
@@ -399,7 +480,7 @@ fun CalcEditorScreen(
     }
 
     // Estadísticas contextuales de la columna seleccionada para la barra de estado
-    val columnStats = remember(activeSheet.cells, selectedCoord.col) {
+    val columnStats = remember(activeSheet.cells, selectedCoord.col, rowCount) {
         val nums = (0 until rowCount).mapNotNull { r ->
             FormulaEngine.evaluateCell(activeSheet, CellCoord(r, selectedCoord.col)).numericValue
         }
@@ -408,7 +489,7 @@ fun CalcEditorScreen(
         } else {
             val sum = nums.sum()
             val avg = sum / nums.size
-            String.format(Locale("es", "ES"), "Celda %s • Suma: %.2f • Prom: %.2f • Recuento: %d", selectedCoord.toA1(), sum, avg, nums.size)
+            "Celda ${selectedCoord.toA1()} • Suma: ${EsFormat.formatNumber(sum)} • Prom: ${EsFormat.formatNumber(avg)} • Recuento: ${nums.size}"
         }
     }
 
@@ -448,30 +529,30 @@ fun CalcEditorScreen(
                 0 -> { // ARCHIVO
                     RibbonGroup("Libro") {
                         RibbonActionButton(
-                            icon = Icons.Filled.NoteAdd,
+                            icon = Icons.AutoMirrored.Filled.NoteAdd,
                             label = "Nuevo",
                             accentColor = CalcGreen,
-                            onClick = { onCloseMenu(); onNewDocument(OfficeModule.CALC) }
+                            onClick = { onNewDocument(OfficeModule.CALC) }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.FolderOpen,
                             label = "Abrir",
                             accentColor = CalcGreen,
-                            onClick = { onCloseMenu(); onOpenFromDevice() }
+                            onClick = { onOpenFromDevice() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Save,
                             label = "Guardar",
                             accentColor = CalcGreen,
                             active = hasUnsavedChanges,
-                            onClick = { onCloseMenu(); onSave() }
+                            onClick = { onSave() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.SaveAlt,
                             label = "Guardar como",
                             accentColor = CalcGreen,
                             testTag = "calc_ribbon_save_as",
-                            onClick = { onCloseMenu(); onExportFile() }
+                            onClick = { onExportFile() }
                         )
                     }
                     RibbonGroup("Exportar", showEndDivider = false) {
@@ -479,25 +560,25 @@ fun CalcEditorScreen(
                             icon = Icons.Filled.SwapHoriz,
                             label = "CSV",
                             accentColor = CalcGreen,
-                            onClick = { onCloseMenu(); onConvertFormat(DocumentFormat.CSV) }
+                            onClick = { onConvertFormat(DocumentFormat.CSV) }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.SwapHoriz,
                             label = "XLSX",
                             accentColor = CalcGreen,
-                            onClick = { onCloseMenu(); onConvertFormat(DocumentFormat.XLSX) }
+                            onClick = { onConvertFormat(DocumentFormat.XLSX) }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.PictureAsPdf,
                             label = "PDF",
                             accentColor = CalcGreen,
-                            onClick = { onCloseMenu(); onExportPdf() }
+                            onClick = { onExportPdf() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Print,
                             label = "Imprimir",
                             accentColor = CalcGreen,
-                            onClick = { onCloseMenu(); onShare() }
+                            onClick = { onShare() }
                         )
                     }
                 }
@@ -510,7 +591,6 @@ fun CalcEditorScreen(
                             accentColor = CalcGreen,
                             onClick = {
                                 updateSelectedCellStyle { it.copy(fontSizeSp = (it.fontSizeSp - 1f).coerceAtLeast(9f)) }
-                                onCloseMenu()
                             }
                         )
                         Text(
@@ -524,7 +604,6 @@ fun CalcEditorScreen(
                             accentColor = CalcGreen,
                             onClick = {
                                 updateSelectedCellStyle { it.copy(fontSizeSp = (it.fontSizeSp + 1f).coerceAtMost(22f)) }
-                                onCloseMenu()
                             }
                         )
                         OfficeToolbarButton(
@@ -533,21 +612,21 @@ fun CalcEditorScreen(
                             accentColor = CalcGreen,
                             active = selectedStyle.bold,
                             testTag = "calc_bold_btn",
-                            onClick = { updateSelectedCellStyle { it.copy(bold = !it.bold) }; onCloseMenu() }
+                            onClick = { updateSelectedCellStyle { it.copy(bold = !it.bold) } }
                         )
                         OfficeToolbarButton(
                             icon = Icons.Filled.FormatItalic,
                             contentDescription = "Cursiva",
                             accentColor = CalcGreen,
                             active = selectedStyle.italic,
-                            onClick = { updateSelectedCellStyle { it.copy(italic = !it.italic) }; onCloseMenu() }
+                            onClick = { updateSelectedCellStyle { it.copy(italic = !it.italic) } }
                         )
                         OfficeToolbarButton(
                             icon = Icons.Filled.FormatUnderlined,
                             contentDescription = "Subrayado",
                             accentColor = CalcGreen,
                             active = selectedStyle.underline,
-                            onClick = { updateSelectedCellStyle { it.copy(underline = !it.underline) }; onCloseMenu() }
+                            onClick = { updateSelectedCellStyle { it.copy(underline = !it.underline) } }
                         )
                         Box {
                             OfficeColorToolbarButton(
@@ -573,7 +652,6 @@ fun CalcEditorScreen(
                                                 .clickable {
                                                     showTextColorMenu = false
                                                     updateSelectedCellStyle { it.copy(textColorHex = hex) }
-                                                    onCloseMenu()
                                                 }
                                         )
                                     }
@@ -604,7 +682,6 @@ fun CalcEditorScreen(
                                                 .clickable {
                                                     showFillColorMenu = false
                                                     updateSelectedCellStyle { it.copy(backgroundColorHex = hex) }
-                                                    onCloseMenu()
                                                 },
                                             contentAlignment = Alignment.Center
                                         ) {
@@ -621,7 +698,7 @@ fun CalcEditorScreen(
                             contentDescription = "Bordes de celda",
                             accentColor = CalcGreen,
                             active = selectedStyle.hasBorder,
-                            onClick = { updateSelectedCellStyle { it.copy(hasBorder = !it.hasBorder) }; onCloseMenu() }
+                            onClick = { updateSelectedCellStyle { it.copy(hasBorder = !it.hasBorder) } }
                         )
                     }
 
@@ -631,35 +708,35 @@ fun CalcEditorScreen(
                             contentDescription = "Izquierda",
                             accentColor = CalcGreen,
                             active = selectedStyle.align == TextAlignOption.LEFT,
-                            onClick = { updateSelectedCellStyle { it.copy(align = TextAlignOption.LEFT) }; onCloseMenu() }
+                            onClick = { updateSelectedCellStyle { it.copy(align = TextAlignOption.LEFT) } }
                         )
                         OfficeToolbarButton(
                             icon = Icons.Filled.FormatAlignCenter,
                             contentDescription = "Centrar",
                             accentColor = CalcGreen,
                             active = selectedStyle.align == TextAlignOption.CENTER,
-                            onClick = { updateSelectedCellStyle { it.copy(align = TextAlignOption.CENTER) }; onCloseMenu() }
+                            onClick = { updateSelectedCellStyle { it.copy(align = TextAlignOption.CENTER) } }
                         )
                         OfficeToolbarButton(
                             icon = Icons.AutoMirrored.Filled.FormatAlignRight,
                             contentDescription = "Derecha",
                             accentColor = CalcGreen,
                             active = selectedStyle.align == TextAlignOption.RIGHT,
-                            onClick = { updateSelectedCellStyle { it.copy(align = TextAlignOption.RIGHT) }; onCloseMenu() }
+                            onClick = { updateSelectedCellStyle { it.copy(align = TextAlignOption.RIGHT) } }
                         )
                         OfficeToolbarButton(
                             icon = Icons.AutoMirrored.Filled.WrapText,
                             contentDescription = "Ajustar texto",
                             accentColor = CalcGreen,
                             active = selectedStyle.wrapText,
-                            onClick = { updateSelectedCellStyle { it.copy(wrapText = !it.wrapText) }; onCloseMenu() }
+                            onClick = { updateSelectedCellStyle { it.copy(wrapText = !it.wrapText) } }
                         )
                         OfficeToolbarButton(
-                            icon = Icons.Filled.MergeType,
+                            icon = Icons.AutoMirrored.Filled.MergeType,
                             contentDescription = "Combinar celdas",
                             accentColor = CalcGreen,
                             active = selectedStyle.isMergedHighlight,
-                            onClick = { updateSelectedCellStyle { it.copy(isMergedHighlight = !it.isMergedHighlight) }; onCloseMenu() }
+                            onClick = { updateSelectedCellStyle { it.copy(isMergedHighlight = !it.isMergedHighlight) } }
                         )
                     }
 
@@ -676,7 +753,6 @@ fun CalcEditorScreen(
                                         align = TextAlignOption.RIGHT
                                     )
                                 }
-                                onCloseMenu()
                             }
                         )
                         OfficeToolbarButton(
@@ -691,7 +767,6 @@ fun CalcEditorScreen(
                                         align = TextAlignOption.RIGHT
                                     )
                                 }
-                                onCloseMenu()
                             }
                         )
                         RibbonPillButton(
@@ -704,7 +779,6 @@ fun CalcEditorScreen(
                                         decimals = (it.decimals + 1).coerceAtMost(6)
                                     )
                                 }
-                                onCloseMenu()
                             }
                         )
                         RibbonPillButton(
@@ -717,7 +791,6 @@ fun CalcEditorScreen(
                                         decimals = (it.decimals - 1).coerceAtLeast(0)
                                     )
                                 }
-                                onCloseMenu()
                             }
                         )
                     }
@@ -728,26 +801,26 @@ fun CalcEditorScreen(
                             label = "Autosuma",
                             accentColor = CalcGreen,
                             testTag = "calc_autosum_btn",
-                            onClick = { insertAutoSum(); onCloseMenu() }
+                            onClick = { insertAutoSum() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.AutoAwesome,
                             label = "Asistente IA",
                             accentColor = CalcGreen,
                             testTag = "calc_ai_ribbon_btn",
-                            onClick = { showCalcAiDialog = true; onCloseMenu() }
+                            onClick = { showCalcAiDialog = true }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.ArrowUpward,
                             label = "A-Z",
                             accentColor = CalcGreen,
-                            onClick = { sortActiveColumn(ascending = true); onCloseMenu() }
+                            onClick = { sortActiveColumn(ascending = true) }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.ArrowDownward,
                             label = "Z-A",
                             accentColor = CalcGreen,
-                            onClick = { sortActiveColumn(ascending = false); onCloseMenu() }
+                            onClick = { sortActiveColumn(ascending = false) }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.FilterAlt,
@@ -756,7 +829,6 @@ fun CalcEditorScreen(
                             active = activeSheet.autoFilterEnabled,
                             onClick = {
                                 updateActiveSheet { it.copy(autoFilterEnabled = !it.autoFilterEnabled) }
-                                onCloseMenu()
                             }
                         )
                     }
@@ -769,7 +841,7 @@ fun CalcEditorScreen(
                             label = "Dinámica",
                             accentColor = CalcGreen,
                             testTag = "calc_insert_pivot",
-                            onClick = { generatePivotTableSheet(); onCloseMenu() }
+                            onClick = { generatePivotTableSheet() }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.BarChart,
@@ -788,7 +860,6 @@ fun CalcEditorScreen(
                                         )
                                     )
                                 }
-                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -807,7 +878,6 @@ fun CalcEditorScreen(
                                         )
                                     )
                                 }
-                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -826,7 +896,6 @@ fun CalcEditorScreen(
                                         )
                                     )
                                 }
-                                onCloseMenu()
                             }
                         )
                     }
@@ -838,33 +907,32 @@ fun CalcEditorScreen(
                             onClick = {
                                 formulaDraft = "[Imagen adjunta]"
                                 commitCellInput("[Imagen adjunta]")
-                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Link,
                             label = "Enlace",
                             accentColor = CalcGreen,
-                            onClick = { showLinkDialog = true; onCloseMenu() }
+                            onClick = { showLinkDialog = true }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.AddComment,
                             label = "Comentario",
                             accentColor = CalcGreen,
                             active = !selectedCell.comment.isNullOrBlank(),
-                            onClick = { showCommentDialog = true; onCloseMenu() }
+                            onClick = { showCommentDialog = true }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.Functions,
                             label = "Función fx",
                             accentColor = CalcGreen,
-                            onClick = { showFunctionDialog = true; onCloseMenu() }
+                            onClick = { showFunctionDialog = true }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.AutoAwesome,
                             label = "IA Fórmulas",
                             accentColor = CalcGreen,
-                            onClick = { showCalcAiDialog = true; onCloseMenu() }
+                            onClick = { showCalcAiDialog = true }
                         )
                     }
                 }
@@ -875,13 +943,13 @@ fun CalcEditorScreen(
                             icon = Icons.Filled.ArrowUpward,
                             label = "Orden A-Z",
                             accentColor = CalcGreen,
-                            onClick = { sortActiveColumn(ascending = true); onCloseMenu() }
+                            onClick = { sortActiveColumn(ascending = true) }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.ArrowDownward,
                             label = "Orden Z-A",
                             accentColor = CalcGreen,
-                            onClick = { sortActiveColumn(ascending = false); onCloseMenu() }
+                            onClick = { sortActiveColumn(ascending = false) }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.FilterAlt,
@@ -890,13 +958,12 @@ fun CalcEditorScreen(
                             active = activeSheet.autoFilterEnabled,
                             onClick = {
                                 updateActiveSheet { it.copy(autoFilterEnabled = !it.autoFilterEnabled) }
-                                onCloseMenu()
                             }
                         )
                     }
                     RibbonGroup("Herramientas de datos", showEndDivider = false) {
                         RibbonActionButton(
-                            icon = Icons.Filled.Rule,
+                            icon = Icons.AutoMirrored.Filled.Rule,
                             label = "Validación",
                             accentColor = CalcGreen,
                             active = activeSheet.numericValidationCol == selectedCoord.col,
@@ -906,7 +973,6 @@ fun CalcEditorScreen(
                                         numericValidationCol = if (it.numericValidationCol == selectedCoord.col) null else selectedCoord.col
                                     )
                                 }
-                                onCloseMenu()
                             }
                         )
                         RibbonActionButton(
@@ -916,7 +982,6 @@ fun CalcEditorScreen(
                             active = activeSheet.groupedRowsCollapsed,
                             onClick = {
                                 updateActiveSheet { it.copy(groupedRowsCollapsed = !it.groupedRowsCollapsed) }
-                                onCloseMenu()
                             }
                         )
                     }
@@ -1090,11 +1155,17 @@ fun CalcEditorScreen(
             }
         }
 
-        // 4. Área principal: Gráfico opcional + Cuadrícula 50x26 + Panel lateral derecho colapsable
+        // 4. Área principal: Gráfico opcional + Cuadrícula + Panel lateral derecho colapsable
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    if (openMenuIndex != null) onCloseMenu()
+                }
                 .detectTwoFingerPinchZoom(
                     currentZoomProvider = { latestZoom },
                     minZoom = 50f,
@@ -1116,58 +1187,80 @@ fun CalcEditorScreen(
                     )
                 }
 
-                val cellWidth = (92f * zoomScale.coerceIn(0.5f, 3.0f)).dp
-                val cellHeight = (30f * zoomScale.coerceIn(0.5f, 3.0f)).dp
-                val rowHeaderWidth = (42f * zoomScale.coerceIn(0.75f, 1.8f)).dp
+                val cellWidth = 92.dp
+                val cellHeight = 30.dp
+                val rowHeaderWidth = 42.dp
 
-                // Cabecera fija de columnas A - Z
+                // Cabecera fija de columnas A - Z (escala estrictamente visual)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(headerBg)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(rowHeaderWidth)
-                            .height(28.dp)
-                            .border(0.5.dp, gridLineColor),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (activeSheet.numericValidationCol != null) "✓" else "",
-                            fontSize = 10.sp,
-                            color = CalcGreen
-                        )
+                    Box(modifier = Modifier.visualZoomLayout(zoomScale)) {
+                        Box(
+                            modifier = Modifier
+                                .width(rowHeaderWidth)
+                                .height(28.dp)
+                                .border(0.5.dp, gridLineColor),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (activeSheet.numericValidationCol != null) "✓" else "",
+                                fontSize = 10.sp,
+                                color = CalcGreen
+                            )
+                        }
                     }
                     Row(
                         modifier = Modifier
                             .weight(1f)
                             .horizontalScroll(horizontalScrollState)
                     ) {
-                        for (c in 0 until colCount) {
-                            val isSelectedCol = selectedCoord.col == c
-                            val isValidatedCol = activeSheet.numericValidationCol == c
-                            Box(
-                                modifier = Modifier
-                                    .width(cellWidth)
-                                    .height(28.dp)
-                                    .background(if (isSelectedCol) CalcGreen.copy(alpha = 0.18f) else headerBg)
-                                    .border(0.5.dp, gridLineColor)
-                                    .clickable { selectedCoord = CellCoord(selectedCoord.row, c) },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = CellCoord.colIndexToLetter(c) + if (isValidatedCol) " #" else "",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (isSelectedCol) FontWeight.Bold else FontWeight.SemiBold,
-                                    color = if (isSelectedCol) CalcGreen else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                        Row(modifier = Modifier.visualZoomLayout(zoomScale)) {
+                            for (c in 0 until colCount) {
+                                val isSelectedCol = selectedCoord.col == c
+                                val isContextCol = (headerContextTarget as? CalcHeaderContext.Column)?.index == c
+                                val isValidatedCol = activeSheet.numericValidationCol == c
+                                Box(
+                                    modifier = Modifier
+                                        .width(cellWidth)
+                                        .height(28.dp)
+                                        .background(
+                                            when {
+                                                isContextCol -> CalcGreen.copy(alpha = 0.28f)
+                                                isSelectedCol -> CalcGreen.copy(alpha = 0.18f)
+                                                else -> headerBg
+                                            }
+                                        )
+                                        .border(
+                                            width = if (isContextCol) 1.5.dp else 0.5.dp,
+                                            color = if (isContextCol) CalcGreen else gridLineColor
+                                        )
+                                        .combinedClickable(
+                                            onClick = { selectedCoord = CellCoord(selectedCoord.row, c) },
+                                            onLongClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                selectedCoord = CellCoord(selectedCoord.row.coerceIn(0, rowCount - 1), c)
+                                                headerContextTarget = CalcHeaderContext.Column(c)
+                                            }
+                                        )
+                                        .testTag("calc_col_header_$c"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = CellCoord.colIndexToLetter(c) + if (isValidatedCol) " #" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isSelectedCol || isContextCol) FontWeight.Bold else FontWeight.SemiBold,
+                                        color = if (isSelectedCol || isContextCol) CalcGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                // Filas 1 - 50 renderizadas con LazyColumn para rendimiento fluido
+                // Filas renderizadas con LazyColumn para rendimiento fluido y zoom visual puro
                 LazyColumn(
                     modifier = Modifier
                         .weight(1f)
@@ -1176,113 +1269,139 @@ fun CalcEditorScreen(
                 ) {
                     items(visibleRowIndices, key = { it }) { r ->
                         val isSelectedRow = selectedCoord.row == r
+                        val isContextRow = (headerContextTarget as? CalcHeaderContext.Row)?.index == r
                         Row(modifier = Modifier.fillMaxWidth()) {
                             // Cabecera de número de fila
-                            Box(
-                                modifier = Modifier
-                                    .width(rowHeaderWidth)
-                                    .height(cellHeight)
-                                    .background(if (isSelectedRow) CalcGreen.copy(alpha = 0.18f) else headerBg)
-                                    .border(0.5.dp, gridLineColor)
-                                    .clickable { selectedCoord = CellCoord(r, selectedCoord.col) },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "${r + 1}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (isSelectedRow) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSelectedRow) CalcGreen else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            Box(modifier = Modifier.visualZoomLayout(zoomScale)) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(rowHeaderWidth)
+                                        .height(cellHeight)
+                                        .background(
+                                            when {
+                                                isContextRow -> CalcGreen.copy(alpha = 0.28f)
+                                                isSelectedRow -> CalcGreen.copy(alpha = 0.18f)
+                                                else -> headerBg
+                                            }
+                                        )
+                                        .border(
+                                            width = if (isContextRow) 1.5.dp else 0.5.dp,
+                                            color = if (isContextRow) CalcGreen else gridLineColor
+                                        )
+                                        .combinedClickable(
+                                            onClick = { selectedCoord = CellCoord(r, selectedCoord.col) },
+                                            onLongClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                selectedCoord = CellCoord(r, selectedCoord.col.coerceIn(0, colCount - 1))
+                                                headerContextTarget = CalcHeaderContext.Row(r)
+                                            }
+                                        )
+                                        .testTag("calc_row_header_$r"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "${r + 1}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isSelectedRow || isContextRow) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isSelectedRow || isContextRow) CalcGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
 
-                            // Celdas de la fila (sincronizadas horizontalmente con A - Z)
+                            // Celdas de la fila (sincronizadas horizontalmente con A - Z, escala visual pura)
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
                                     .horizontalScroll(horizontalScrollState)
                             ) {
-                                for (c in 0 until colCount) {
-                                    val coord = CellCoord(r, c)
-                                    val cell = activeSheet.cells[coord]
-                                    val isSelected = selectedCoord == coord
-                                    val evaluated = if (cell != null && cell.rawInput.isNotEmpty()) {
-                                        FormulaEngine.evaluateCell(activeSheet, coord)
-                                    } else null
+                                Row(modifier = Modifier.visualZoomLayout(zoomScale)) {
+                                    for (c in 0 until colCount) {
+                                        val coord = CellCoord(r, c)
+                                        val cell = activeSheet.cells[coord]
+                                        val isSelected = selectedCoord == coord
+                                        val isContextHighlighted = isContextRow || (headerContextTarget as? CalcHeaderContext.Column)?.index == c
+                                        val evaluated = if (cell != null && cell.rawInput.isNotEmpty()) {
+                                            FormulaEngine.evaluateCell(activeSheet, coord)
+                                        } else null
 
-                                    val style = cell?.style ?: CellStyle()
-                                    val validationError = activeSheet.numericValidationCol == c &&
-                                        r > 0 &&
-                                        cell != null &&
-                                        cell.rawInput.isNotBlank() &&
-                                        evaluated?.numericValue == null
+                                        val style = cell?.style ?: CellStyle()
+                                        val validationError = activeSheet.numericValidationCol == c &&
+                                            r > 0 &&
+                                            cell != null &&
+                                            cell.rawInput.isNotBlank() &&
+                                            evaluated?.numericValue == null
 
-                                    val cellBg = when {
-                                        validationError -> ErrorRed.copy(alpha = 0.14f)
-                                        style.backgroundColorHex != null -> parseHexColor(style.backgroundColorHex, Color.Transparent)
-                                        style.isMergedHighlight -> CalcGreen.copy(alpha = 0.10f)
-                                        else -> MaterialTheme.colorScheme.surfaceContainerLowest
-                                    }
-                                    val defaultTextColor = MaterialTheme.colorScheme.onSurface
-                                    val cellTextColor = when {
-                                        validationError || evaluated?.isError == true -> ErrorRed
-                                        isDarkTheme && style.textColorHex.equals("#171C24", ignoreCase = true) -> defaultTextColor
-                                        else -> parseHexColor(style.textColorHex, defaultTextColor)
-                                    }
-                                    val textAlign = when {
-                                        style.align == TextAlignOption.CENTER -> TextAlign.Center
-                                        style.align == TextAlignOption.RIGHT -> TextAlign.End
-                                        evaluated?.numericValue != null -> TextAlign.End
-                                        else -> TextAlign.Start
-                                    }
-                                    val effectiveWidth = if (style.isMergedHighlight) cellWidth * 1.4f else cellWidth
-
-                                    Box(
-                                        modifier = Modifier
-                                            .width(effectiveWidth)
-                                            .height(if (style.wrapText) cellHeight * 1.5f else cellHeight)
-                                            .background(cellBg)
-                                            .border(
-                                                width = when {
-                                                    isSelected -> 2.dp
-                                                    style.hasBorder -> 1.2.dp
-                                                    else -> 0.5.dp
-                                                },
-                                                color = when {
-                                                    isSelected -> CalcGreen
-                                                    style.hasBorder -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-                                                    else -> gridLineColor
-                                                }
-                                            )
-                                            .clickable { selectedCoord = coord }
-                                            .padding(horizontal = 5.dp, vertical = 2.dp),
-                                        contentAlignment = when (textAlign) {
-                                            TextAlign.Center -> Alignment.Center
-                                            TextAlign.End -> Alignment.CenterEnd
-                                            else -> Alignment.CenterStart
+                                        val baseBg = when {
+                                            validationError -> ErrorRed.copy(alpha = 0.14f)
+                                            style.backgroundColorHex != null -> parseHexColor(style.backgroundColorHex, Color.Transparent)
+                                            style.isMergedHighlight -> CalcGreen.copy(alpha = 0.10f)
+                                            else -> MaterialTheme.colorScheme.surfaceContainerLowest
                                         }
-                                    ) {
-                                        if (evaluated != null) {
-                                            Text(
-                                                text = evaluated.displayValue,
-                                                fontSize = (style.fontSizeSp * zoomScale.coerceIn(0.5f, 3.0f)).sp,
-                                                fontWeight = if (style.bold) FontWeight.Bold else FontWeight.Normal,
-                                                fontStyle = if (style.italic) FontStyle.Italic else FontStyle.Normal,
-                                                textDecoration = if (style.underline) TextDecoration.Underline else TextDecoration.None,
-                                                color = cellTextColor,
-                                                textAlign = textAlign,
-                                                maxLines = if (style.wrapText) 3 else 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
+                                        val cellBg = if (isContextHighlighted && style.backgroundColorHex == null && !validationError) {
+                                            CalcGreen.copy(alpha = 0.12f)
+                                        } else baseBg
+                                        val defaultTextColor = MaterialTheme.colorScheme.onSurface
+                                        val cellTextColor = when {
+                                            validationError || evaluated?.isError == true -> ErrorRed
+                                            isDarkTheme && style.textColorHex.equals("#171C24", ignoreCase = true) -> defaultTextColor
+                                            else -> parseHexColor(style.textColorHex, defaultTextColor)
                                         }
-                                        // Triángulo verde en esquina superior derecha si tiene comentario
-                                        if (!cell?.comment.isNullOrBlank()) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .size(6.dp)
-                                                    .background(CalcGreen, RoundedCornerShape(1.dp))
-                                            )
+                                        val textAlign = when {
+                                            style.align == TextAlignOption.CENTER -> TextAlign.Center
+                                            style.align == TextAlignOption.RIGHT -> TextAlign.End
+                                            evaluated?.numericValue != null -> TextAlign.End
+                                            else -> TextAlign.Start
+                                        }
+                                        val effectiveWidth = if (style.isMergedHighlight) cellWidth * 1.4f else cellWidth
+
+                                        Box(
+                                            modifier = Modifier
+                                                .width(effectiveWidth)
+                                                .height(if (style.wrapText) cellHeight * 1.5f else cellHeight)
+                                                .background(cellBg)
+                                                .border(
+                                                    width = when {
+                                                        isSelected -> 2.dp
+                                                        style.hasBorder -> 1.2.dp
+                                                        else -> 0.5.dp
+                                                    },
+                                                    color = when {
+                                                        isSelected -> CalcGreen
+                                                        style.hasBorder -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                                                        else -> gridLineColor
+                                                    }
+                                                )
+                                                .clickable { selectedCoord = coord }
+                                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                                            contentAlignment = when (textAlign) {
+                                                TextAlign.Center -> Alignment.Center
+                                                TextAlign.End -> Alignment.CenterEnd
+                                                else -> Alignment.CenterStart
+                                            }
+                                        ) {
+                                            if (evaluated != null) {
+                                                Text(
+                                                    text = evaluated.displayValue,
+                                                    fontSize = style.fontSizeSp.sp,
+                                                    fontWeight = if (style.bold) FontWeight.Bold else FontWeight.Normal,
+                                                    fontStyle = if (style.italic) FontStyle.Italic else FontStyle.Normal,
+                                                    textDecoration = if (style.underline) TextDecoration.Underline else TextDecoration.None,
+                                                    color = cellTextColor,
+                                                    textAlign = textAlign,
+                                                    maxLines = if (style.wrapText) 3 else 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
+                                            // Triángulo verde en esquina superior derecha si tiene comentario
+                                            if (!cell?.comment.isNullOrBlank()) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .size(6.dp)
+                                                        .background(CalcGreen, RoundedCornerShape(1.dp))
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1402,21 +1521,11 @@ fun CalcEditorScreen(
                 )
             }
 
-            if (openMenuIndex != null) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { onCloseMenu() }
-                )
-            }
-
             ZoomPercentageIndicatorOverlay(
                 zoomPercent = zoomPercent,
                 visible = showZoomHud,
                 accentColor = CalcGreen,
+                onResetZoom = { onZoomChange(100f) },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(12.dp)
@@ -1488,7 +1597,7 @@ fun CalcEditorScreen(
             }
         }
 
-        // 6. Barra de estado inferior con zoom (50% - 300%)
+        // 6. Barra de estado inferior con zoom (50% - 300%) y restablecer puntual 100 %
         OfficeStatusBarWithZoom(
             statusText = "$columnStats • ${activeSheet.name} • .${entity.formatExtension.uppercase()}",
             accentColor = CalcGreen,
@@ -1661,6 +1770,173 @@ fun CalcEditorScreen(
             }
         )
     }
+
+    headerContextTarget?.let { ctx ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val targetRow = (ctx as? CalcHeaderContext.Row)?.index ?: selectedCoord.row.coerceIn(0, rowCount - 1)
+        val targetCol = (ctx as? CalcHeaderContext.Column)?.index ?: selectedCoord.col.coerceIn(0, colCount - 1)
+        val headerTitle = when (ctx) {
+            is CalcHeaderContext.Row -> "Fila ${ctx.index + 1}"
+            is CalcHeaderContext.Column -> "Columna ${CellCoord.colIndexToLetter(ctx.index)}"
+        }
+        ModalBottomSheet(
+            onDismissRequest = { headerContextTarget = null },
+            sheetState = sheetState
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "$headerTitle • Opciones de fila y columna",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = CalcGreen,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+                HorizontalDivider()
+                ListItem(
+                    headlineContent = { Text("Insertar fila arriba") },
+                    leadingContent = { Icon(Icons.Filled.KeyboardArrowUp, null, tint = CalcGreen) },
+                    modifier = Modifier.clickable {
+                        headerContextTarget = null
+                        val res = CalcSheetOperations.insertRowAbove(activeSheet, targetRow, targetCol)
+                        applyStructuralEdit(res, "Fila insertada encima de ${targetRow + 1}")
+                    }
+                )
+                ListItem(
+                    headlineContent = { Text("Insertar fila abajo") },
+                    leadingContent = { Icon(Icons.Filled.KeyboardArrowDown, null, tint = CalcGreen) },
+                    modifier = Modifier.clickable {
+                        headerContextTarget = null
+                        val res = CalcSheetOperations.insertRowBelow(activeSheet, targetRow, targetCol)
+                        applyStructuralEdit(res, "Fila insertada debajo de ${targetRow + 1}")
+                    }
+                )
+                ListItem(
+                    headlineContent = { Text("Insertar columna izquierda") },
+                    leadingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, null, tint = CalcGreen) },
+                    modifier = Modifier.clickable {
+                        headerContextTarget = null
+                        val res = CalcSheetOperations.insertColumnLeft(activeSheet, targetCol, targetRow)
+                        applyStructuralEdit(
+                            res,
+                            "Columna insertada a la izquierda de ${CellCoord.colIndexToLetter(targetCol)}"
+                        )
+                    }
+                )
+                ListItem(
+                    headlineContent = { Text("Insertar columna derecha") },
+                    leadingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = CalcGreen) },
+                    modifier = Modifier.clickable {
+                        headerContextTarget = null
+                        val res = CalcSheetOperations.insertColumnRight(activeSheet, targetCol, targetRow)
+                        applyStructuralEdit(
+                            res,
+                            "Columna insertada a la derecha de ${CellCoord.colIndexToLetter(targetCol)}"
+                        )
+                    }
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                ListItem(
+                    headlineContent = {
+                        Text(
+                            "Eliminar fila",
+                            color = if (rowCount > 1) ErrorRed else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    leadingContent = {
+                        Icon(
+                            Icons.Filled.DeleteOutline,
+                            null,
+                            tint = if (rowCount > 1) ErrorRed else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    modifier = Modifier.clickable {
+                        headerContextTarget = null
+                        requestDeleteHeader(CalcHeaderContext.Row(targetRow))
+                    }
+                )
+                ListItem(
+                    headlineContent = {
+                        Text(
+                            "Eliminar columna",
+                            color = if (colCount > 1) ErrorRed else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    leadingContent = {
+                        Icon(
+                            Icons.Filled.DeleteSweep,
+                            null,
+                            tint = if (colCount > 1) ErrorRed else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    modifier = Modifier.clickable {
+                        headerContextTarget = null
+                        requestDeleteHeader(CalcHeaderContext.Column(targetCol))
+                    }
+                )
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    pendingHeaderDeleteConfirm?.let { (target, impact) ->
+        val title = when (target) {
+            is CalcHeaderContext.Row -> "Eliminar fila ${target.index + 1}"
+            is CalcHeaderContext.Column -> "Eliminar columna ${CellCoord.colIndexToLetter(target.index)}"
+        }
+        val body = buildString {
+            when (target) {
+                is CalcHeaderContext.Row -> append("¿Eliminar la fila ${target.index + 1} y desplazar las celdas inferiores hacia arriba?")
+                is CalcHeaderContext.Column -> append("¿Eliminar la columna ${CellCoord.colIndexToLetter(target.index)} y desplazar las columnas derechas hacia la izquierda?")
+            }
+            if (impact.hasData) {
+                append("\n\nContiene datos que se perderán.")
+            }
+            if (impact.brokenOrUnsafeFormulaCells.isNotEmpty()) {
+                val refs = impact.brokenOrUnsafeFormulaCells.take(6).joinToString(", ") { it.toA1() }
+                append("\n\nAtención: no es posible ajustar con seguridad todas las fórmulas afectadas ($refs); pasarán a mostrar #¡REF!.")
+            } else if (impact.adjustedFormulaCells.isNotEmpty()) {
+                append("\n\nSe actualizarán automáticamente ${impact.adjustedFormulaCells.size} fórmula(s) afectada(s).")
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { pendingHeaderDeleteConfirm = null },
+            title = { Text(title) },
+            text = { Text(body) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingHeaderDeleteConfirm = null
+                        when (target) {
+                            is CalcHeaderContext.Row -> {
+                                CalcSheetOperations.deleteRow(activeSheet, target.index, selectedCoord.col)?.let {
+                                    applyStructuralEdit(it, "Fila ${target.index + 1} eliminada")
+                                }
+                            }
+                            is CalcHeaderContext.Column -> {
+                                CalcSheetOperations.deleteColumn(activeSheet, target.index, selectedCoord.row)?.let {
+                                    applyStructuralEdit(
+                                        it,
+                                        "Columna ${CellCoord.colIndexToLetter(target.index)} eliminada"
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ErrorRed)
+                ) { Text("Eliminar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingHeaderDeleteConfirm = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
 }
 
 /**
@@ -1800,7 +2076,7 @@ private fun CalcLiveChartCard(
                                 .background(CHART_SERIES_COLORS[idx % CHART_SERIES_COLORS.size])
                         )
                         Text(
-                            text = "$label (${String.format(Locale("es", "ES"), "%.0f", value)})",
+                            text = "$label (${EsFormat.formatNumber(value, decimals = 0)})",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

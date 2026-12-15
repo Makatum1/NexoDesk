@@ -12,23 +12,33 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,7 +49,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.DocumentEntity
 import com.example.engine.PdfToDocxConverter
@@ -114,6 +123,7 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
     val browserState by viewModel.browserState.collectAsStateWithLifecycle()
     val activeScreen by viewModel.activeScreen.collectAsStateWithLifecycle()
     val writerDoc by viewModel.writerDoc.collectAsStateWithLifecycle()
+    val writerPagination by viewModel.writerPagination.collectAsStateWithLifecycle()
     val calcWorkbook by viewModel.calcWorkbook.collectAsStateWithLifecycle()
     val impressPres by viewModel.impressPresentation.collectAsStateWithLifecycle()
     val hasUnsaved by viewModel.hasUnsavedChanges.collectAsStateWithLifecycle()
@@ -132,6 +142,7 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
 
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingPdfImportCallback by remember { mutableStateOf<((DocumentEntity) -> Unit)?>(null) }
+    var saveAsPickerEntity by remember { mutableStateOf<DocumentEntity?>(null) }
     val lockActive = browserState.settings.appLockEnabled && browserState.settings.appLockPinHash.isNotBlank()
     var isSessionUnlocked by remember { mutableStateOf(false) }
 
@@ -177,8 +188,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
 
     LaunchedEffect(pendingExport) {
         pendingExport?.let { req ->
-            val ext = if (req.asPdf) "pdf" else req.entity.formatExtension
-            val mimeType = if (req.asPdf) "application/pdf" else req.entity.format.mimeType
+            val ext = if (req.asPdf) "pdf" else req.targetFormat.extension
+            val mimeType = if (req.asPdf) "application/pdf" else req.targetFormat.mimeType
             val suggestedName = "${req.entity.title}.$ext"
             createDocumentLauncher.launch(mimeType to suggestedName)
         }
@@ -220,7 +231,11 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         viewModel.convertActiveOrSelectedDocument(doc, target, openConverted = false)
                     },
                     onExportDocument = { doc, asPdf ->
-                        viewModel.requestExport(doc, asPdf)
+                        if (asPdf || doc.format == DocumentFormat.PDF) {
+                            viewModel.requestExport(doc, asPdf, if (asPdf) DocumentFormat.PDF else doc.format)
+                        } else {
+                            saveAsPickerEntity = doc
+                        }
                     },
                     onShareDocument = { doc, asPdf ->
                         viewModel.buildShareIntent(doc, asPdf) { chooser ->
@@ -378,6 +393,7 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     WriterEditorScreen(
                         entity = screen.entity,
                         document = doc,
+                        paginatedDocument = writerPagination,
                         hasUnsavedChanges = hasUnsaved,
                         canUndo = canUndo,
                         canRedo = canRedo,
@@ -400,8 +416,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         onUndo = viewModel::undo,
                         onRedo = viewModel::redo,
                         onSave = { viewModel.saveActiveDocument() },
-                        onExportFile = { viewModel.requestExport(screen.entity, asPdf = false) },
-                        onExportPdf = { viewModel.requestExport(screen.entity, asPdf = true) },
+                        onExportFile = { saveAsPickerEntity = screen.entity },
+                        onExportPdf = { viewModel.requestExport(screen.entity, asPdf = true, targetFormat = DocumentFormat.PDF) },
                         onShare = {
                             viewModel.buildShareIntent(screen.entity, asPdf = false) { chooser ->
                                 context.startActivity(chooser)
@@ -464,8 +480,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         onConvertFormat = { fmt ->
                             viewModel.convertActiveOrSelectedDocument(screen.entity, fmt, openConverted = true)
                         },
-                        onExportFile = { viewModel.requestExport(screen.entity, asPdf = false) },
-                        onExportPdf = { viewModel.requestExport(screen.entity, asPdf = true) },
+                        onExportFile = { saveAsPickerEntity = screen.entity },
+                        onExportPdf = { viewModel.requestExport(screen.entity, asPdf = true, targetFormat = DocumentFormat.PDF) },
                         onShare = {
                             viewModel.buildShareIntent(screen.entity, asPdf = false) { chooser ->
                                 context.startActivity(chooser)
@@ -524,8 +540,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         onUndo = viewModel::undo,
                         onRedo = viewModel::redo,
                         onSave = { viewModel.saveActiveDocument() },
-                        onExportFile = { viewModel.requestExport(screen.entity, asPdf = false) },
-                        onExportPdf = { viewModel.requestExport(screen.entity, asPdf = true) },
+                        onExportFile = { saveAsPickerEntity = screen.entity },
+                        onExportPdf = { viewModel.requestExport(screen.entity, asPdf = true, targetFormat = DocumentFormat.PDF) },
                         onShare = {
                             viewModel.buildShareIntent(screen.entity, asPdf = false) { chooser ->
                                 context.startActivity(chooser)
@@ -735,6 +751,18 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
             PdfOperationUiState.Idle -> Unit
         }
 
+        saveAsPickerEntity?.let { doc ->
+            SaveAsFormatPickerDialog(
+                entity = doc,
+                preferOdfByDefault = browserState.settings.preferOdfFormat,
+                onDismiss = { saveAsPickerEntity = null },
+                onConfirm = { chosenFormat ->
+                    saveAsPickerEntity = null
+                    viewModel.requestExport(doc, asPdf = false, targetFormat = chosenFormat)
+                }
+            )
+        }
+
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
@@ -744,6 +772,83 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
         )
     }
     }
+}
+
+@Composable
+private fun SaveAsFormatPickerDialog(
+    entity: DocumentEntity,
+    preferOdfByDefault: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (DocumentFormat) -> Unit
+) {
+    val availableFormats = remember(entity.module) {
+        when (entity.module) {
+            OfficeModule.WRITER -> listOf(DocumentFormat.DOCX, DocumentFormat.ODT, DocumentFormat.TXT)
+            OfficeModule.CALC -> listOf(DocumentFormat.XLSX, DocumentFormat.ODS, DocumentFormat.CSV)
+            OfficeModule.IMPRESS -> listOf(DocumentFormat.PPTX, DocumentFormat.ODP)
+        }
+    }
+    val initialFormat = DocumentFormat.defaultFormatFor(entity.module, preferOdfByDefault)
+        .takeIf { it in availableFormats } ?: availableFormats.first()
+    var selectedFormat by remember(entity.id, preferOdfByDefault) { mutableStateOf(initialFormat) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Guardar copia como") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Elige el formato antes de seleccionar la ubicación de guardado:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                availableFormats.forEach { fmt ->
+                    val isSelected = fmt == selectedFormat
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLowest
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedFormat = fmt }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = { selectedFormat = fmt }
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = fmt.spanishDescription,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(selectedFormat) }) {
+                Text("Continuar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
 }
 
 private class DynamicMimeCreateDocumentContract : ActivityResultContract<Pair<String, String>, Uri?>() {

@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.OfficeTemplate
 import com.example.data.TemplateCatalog
@@ -260,7 +261,7 @@ fun SettingsScreen(
                     Column {
                         Text("NexoDesk", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text(
-                            "Suite ofimática para Android • Versión 25.4 (ES)",
+                            "Suite ofimática para Android • Versión ${BuildConfig.VERSION_NAME} (ES)",
                             style = MaterialTheme.typography.bodySmall,
                             color = NexoOrange
                         )
@@ -295,8 +296,8 @@ fun SettingsScreen(
             // Formatos y guardado
             SettingsSectionCard(title = "Formatos y guardado") {
                 SettingToggleRow(
-                    title = "Usar formatos OpenDocument (ODF) por defecto",
-                    subtitle = if (settings.preferOdfFormat) "Crea archivos .odt, .ods y .odp por defecto" else "Crea archivos .docx, .xlsx y .pptx por defecto",
+                    title = "Usar formato ODF por defecto",
+                    subtitle = if (settings.preferOdfFormat) "Crea archivos .odt, .ods y .odp por defecto" else "Predeterminado Microsoft Office (.docx, .xlsx y .pptx)",
                     checked = settings.preferOdfFormat,
                     onCheckedChange = onPreferOdfChange
                 )

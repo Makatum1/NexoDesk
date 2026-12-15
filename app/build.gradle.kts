@@ -1,4 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import org.gradle.api.tasks.bundling.Zip
 
 plugins {
@@ -14,11 +16,12 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
+    val buildDate = LocalDate.now()
     applicationId = "com.aistudio.nexodesk.rxqvmz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = buildDate.format(DateTimeFormatter.ofPattern("yyMMdd")).toInt()
+    versionName = buildDate.format(DateTimeFormatter.ofPattern("yy.MM.dd"))
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

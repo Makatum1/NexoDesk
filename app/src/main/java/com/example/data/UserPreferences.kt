@@ -22,28 +22,36 @@ data class SavedSignature(
     val colorArgb: Int
 )
 
+enum class DocumentViewMode {
+    LIST,
+    GRID
+}
+
 data class UserSettings(
     val themeMode: AppThemeMode = AppThemeMode.LIGHT,
-    val preferOdfFormat: Boolean = true,
+    val preferOdfFormat: Boolean = false,
     val autoSaveEnabled: Boolean = true,
     val authorName: String = "Usuario de NexoDesk",
-    val isGridView: Boolean = true,
+    val viewMode: DocumentViewMode = DocumentViewMode.LIST,
     val showFormattingMarks: Boolean = false,
     val customFolders: List<String> = emptyList(),
     val savedSignatures: List<SavedSignature> = emptyList(),
     val appLockEnabled: Boolean = false,
     val appLockPinHash: String = "",
     val useBiometricUnlock: Boolean = true
-)
+) {
+    val isGridView: Boolean
+        get() = viewMode == DocumentViewMode.GRID
+}
 
 class UserPreferencesRepository(private val context: Context) {
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
-        val PREFER_ODF = booleanPreferencesKey("prefer_odf")
+        val USE_ODF_BY_DEFAULT = booleanPreferencesKey("use_odf_by_default")
         val AUTO_SAVE = booleanPreferencesKey("auto_save")
         val AUTHOR_NAME = stringPreferencesKey("author_name")
-        val IS_GRID_VIEW = booleanPreferencesKey("is_grid_view")
+        val VIEW_MODE = stringPreferencesKey("view_mode")
         val SHOW_FORMATTING_MARKS = booleanPreferencesKey("show_formatting_marks")
         val CUSTOM_FOLDERS_JSON = stringPreferencesKey("custom_folders_json")
         val SAVED_SIGNATURES_JSON = stringPreferencesKey("saved_signatures_json")
@@ -56,12 +64,15 @@ class UserPreferencesRepository(private val context: Context) {
         val mode = prefs[Keys.THEME_MODE]?.let { raw ->
             runCatching { AppThemeMode.valueOf(raw) }.getOrNull()
         } ?: AppThemeMode.LIGHT
+        val viewMode = prefs[Keys.VIEW_MODE]?.let { raw ->
+            runCatching { DocumentViewMode.valueOf(raw) }.getOrNull()
+        } ?: DocumentViewMode.LIST
         UserSettings(
             themeMode = mode,
-            preferOdfFormat = prefs[Keys.PREFER_ODF] ?: true,
+            preferOdfFormat = prefs[Keys.USE_ODF_BY_DEFAULT] ?: false,
             autoSaveEnabled = prefs[Keys.AUTO_SAVE] ?: true,
             authorName = prefs[Keys.AUTHOR_NAME] ?: "Usuario de NexoDesk",
-            isGridView = prefs[Keys.IS_GRID_VIEW] ?: true,
+            viewMode = viewMode,
             showFormattingMarks = prefs[Keys.SHOW_FORMATTING_MARKS] ?: false,
             customFolders = decodeStringList(prefs[Keys.CUSTOM_FOLDERS_JSON]),
             savedSignatures = decodeSignatures(prefs[Keys.SAVED_SIGNATURES_JSON]),
@@ -76,7 +87,7 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setPreferOdfFormat(preferOdf: Boolean) {
-        context.nexoDeskDataStore.edit { it[Keys.PREFER_ODF] = preferOdf }
+        context.nexoDeskDataStore.edit { it[Keys.USE_ODF_BY_DEFAULT] = preferOdf }
     }
 
     suspend fun setAutoSaveEnabled(enabled: Boolean) {
@@ -87,8 +98,12 @@ class UserPreferencesRepository(private val context: Context) {
         context.nexoDeskDataStore.edit { it[Keys.AUTHOR_NAME] = name.ifBlank { "Usuario de NexoDesk" } }
     }
 
+    suspend fun setViewMode(mode: DocumentViewMode) {
+        context.nexoDeskDataStore.edit { it[Keys.VIEW_MODE] = mode.name }
+    }
+
     suspend fun setGridView(isGrid: Boolean) {
-        context.nexoDeskDataStore.edit { it[Keys.IS_GRID_VIEW] = isGrid }
+        setViewMode(if (isGrid) DocumentViewMode.GRID else DocumentViewMode.LIST)
     }
 
     suspend fun setShowFormattingMarks(show: Boolean) {

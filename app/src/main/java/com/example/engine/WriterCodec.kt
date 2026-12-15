@@ -1,10 +1,14 @@
 package com.example.engine
 
 import android.util.Xml
+import com.example.BuildConfig
 import com.example.model.DocumentFormat
+import com.example.model.PageOrientation
+import com.example.model.PageSizeOption
 import com.example.model.ParagraphKind
 import com.example.model.TextAlignOption
 import com.example.model.WriterBlock
+import com.example.model.WriterCharacterSpan
 import com.example.model.WriterDocument
 import com.example.model.WriterTextStyle
 import org.xmlpull.v1.XmlPullParser
@@ -129,18 +133,35 @@ object WriterCodec {
         parser.setInput(ByteArrayInputStream(docXml), "UTF-8")
 
         var inParagraph = false
+        var inParagraphProps = false
+        var inRun = false
+        var inRunProps = false
         var inTable = false
         var inTableRow = false
         var inTableCell = false
         var currentText = StringBuilder()
+        var currentRunText = StringBuilder()
+        val currentRunSegments = mutableListOf<Pair<String, WriterTextStyle>>()
         var currentKind = ParagraphKind.NORMAL
-        var currentBold = false
-        var currentItalic = false
-        var currentUnderline = false
-        var currentStrike = false
         var currentAlign = TextAlignOption.LEFT
-        var currentColor = "#171C24"
-        var currentFontSize = 14f
+        var pBold = false
+        var pItalic = false
+        var pUnderline = false
+        var pStrike = false
+        var pColor = "#171C24"
+        var pHighlight: String? = null
+        var pFontSize = 14f
+        var pFontName = "Roboto"
+        var rBold = false
+        var rItalic = false
+        var rUnderline = false
+        var rStrike = false
+        var rColor: String? = null
+        var rHighlight: String? = null
+        var rFontSize: Float? = null
+        var rFontName: String? = null
+        var docPageSize = PageSizeOption.A4
+        var docOrientation = PageOrientation.PORTRAIT
         val pendingParagraphImages = mutableListOf<WriterBlock.Image>()
 
         val currentTableRows = mutableListOf<MutableList<String>>()
@@ -152,6 +173,23 @@ object WriterCodec {
             when (eventType) {
                 XmlPullParser.START_TAG -> {
                     when (localName(parser.name)) {
+                        "pgSz" -> {
+                            val wTwips = attrValue(parser, "w").toIntOrNull()
+                            val hTwips = attrValue(parser, "h").toIntOrNull()
+                            val orientAttr = attrValue(parser, "orient").lowercase()
+                            if (orientAttr == "landscape" || (wTwips != null && hTwips != null && wTwips > hTwips)) {
+                                docOrientation = PageOrientation.LANDSCAPE
+                            }
+                            if (wTwips != null && hTwips != null) {
+                                val shortTwips = minOf(wTwips, hTwips)
+                                val longTwips = maxOf(wTwips, hTwips)
+                                docPageSize = PageSizeOption.entries.minByOrNull { opt ->
+                                    val ow = opt.widthTwips(PageOrientation.PORTRAIT)
+                                    val oh = opt.heightTwips(PageOrientation.PORTRAIT)
+                                    kotlin.math.abs(ow - shortTwips) + kotlin.math.abs(oh - longTwips)
+                                } ?: PageSizeOption.A4
+                            }
+                        }
                         "tbl" -> {
                             inTable = true
                             currentTableRows.clear()
@@ -166,16 +204,35 @@ object WriterCodec {
                         }
                         "p" -> if (!inTableCell) {
                             inParagraph = true
+                            inParagraphProps = false
                             currentText = StringBuilder()
+                            currentRunSegments.clear()
                             currentKind = ParagraphKind.NORMAL
-                            currentBold = false
-                            currentItalic = false
-                            currentUnderline = false
-                            currentStrike = false
                             currentAlign = TextAlignOption.LEFT
-                            currentColor = "#171C24"
-                            currentFontSize = 14f
+                            pBold = false
+                            pItalic = false
+                            pUnderline = false
+                            pStrike = false
+                            pColor = "#171C24"
+                            pHighlight = null
+                            pFontSize = 14f
+                            pFontName = "Roboto"
                         }
+                        "pPr" -> if (inParagraph) inParagraphProps = true
+                        "r" -> if (inParagraph && !inTableCell) {
+                            inRun = true
+                            inRunProps = false
+                            currentRunText = StringBuilder()
+                            rBold = false
+                            rItalic = false
+                            rUnderline = false
+                            rStrike = false
+                            rColor = null
+                            rHighlight = null
+                            rFontSize = null
+                            rFontName = null
+                        }
+                        "rPr" -> if (inRun || inParagraphProps) inRunProps = true
                         "pStyle" -> if (inParagraph) {
                             val v = attrValue(parser, "val").lowercase()
                             currentKind = when {
@@ -188,7 +245,7 @@ object WriterCodec {
                                 v.contains("listnumber") -> ParagraphKind.NUMBERED
                                 else -> currentKind
                             }
-                            currentFontSize = currentKind.defaultFontSizeSp
+                            pFontSize = currentKind.defaultFontSizeSp
                         }
                         "numPr" -> if (inParagraph && currentKind == ParagraphKind.NORMAL) {
                             currentKind = ParagraphKind.BULLET
@@ -201,39 +258,71 @@ object WriterCodec {
                                 else -> TextAlignOption.LEFT
                             }
                         }
+                        "rFonts" -> if (inParagraph) {
+                            val fontVal = attrValue(parser, "ascii").ifEmpty { attrValue(parser, "hAnsi") }
+                            if (fontVal.isNotBlank()) {
+                                if (inRun && !inParagraphProps) rFontName = fontVal else pFontName = fontVal
+                            }
+                        }
                         "b" -> if (inParagraph && attrValue(parser, "val") != "0" && attrValue(parser, "val") != "false") {
-                            currentBold = true
+                            if (inRun && !inParagraphProps) rBold = true else pBold = true
                         }
                         "i" -> if (inParagraph && attrValue(parser, "val") != "0" && attrValue(parser, "val") != "false") {
-                            currentItalic = true
+                            if (inRun && !inParagraphProps) rItalic = true else pItalic = true
                         }
                         "u" -> if (inParagraph && attrValue(parser, "val") != "none") {
-                            currentUnderline = true
+                            if (inRun && !inParagraphProps) rUnderline = true else pUnderline = true
                         }
-                        "strike" -> if (inParagraph) currentStrike = true
+                        "strike" -> if (inParagraph && attrValue(parser, "val") != "0" && attrValue(parser, "val") != "false") {
+                            if (inRun && !inParagraphProps) rStrike = true else pStrike = true
+                        }
                         "color" -> if (inParagraph) {
                             val hex = attrValue(parser, "val")
-                            if (hex.length == 6 && hex != "auto") currentColor = "#$hex"
+                            if (hex.length == 6 && hex != "auto") {
+                                if (inRun && !inParagraphProps) rColor = "#$hex" else pColor = "#$hex"
+                            }
+                        }
+                        "highlight" -> if (inParagraph) {
+                            val rawH = attrValue(parser, "val").lowercase()
+                            val mappedHex = when (rawH) {
+                                "yellow" -> "#FEF08A"
+                                "green" -> "#BBF7D0"
+                                "cyan", "blue" -> "#BFDBFE"
+                                "magenta", "pink" -> "#FBCFE8"
+                                else -> if (rawH.startsWith("#")) rawH else null
+                            }
+                            if (mappedHex != null) {
+                                if (inRun && !inParagraphProps) rHighlight = mappedHex else pHighlight = mappedHex
+                            }
                         }
                         "sz" -> if (inParagraph) {
                             val halfPts = attrValue(parser, "val").toFloatOrNull()
                             if (halfPts != null && halfPts > 0f) {
-                                currentFontSize = (halfPts / 2f).coerceIn(10f, 36f)
+                                val sz = (halfPts / 2f).coerceIn(8f, 48f)
+                                if (inRun && !inParagraphProps) rFontSize = sz else pFontSize = sz
                             }
                         }
                         "t" -> {
                             val textVal = parser.nextText()
                             if (inTableCell) {
-                                if (currentCellText.isNotEmpty() && !currentCellText.endsWith(" ")) {
-                                    currentCellText.append(textVal)
-                                } else {
-                                    currentCellText.append(textVal)
-                                }
+                                currentCellText.append(textVal)
+                            } else if (inRun) {
+                                currentRunText.append(textVal)
+                                currentText.append(textVal)
                             } else if (inParagraph) {
                                 currentText.append(textVal)
                             }
                         }
-                        "br" -> if (inParagraph) currentText.append('\n')
+                        "br" -> {
+                            if (attrValue(parser, "type").equals("page", ignoreCase = true)) {
+                                blocks.add(WriterBlock.HorizontalRule())
+                            } else if (inRun) {
+                                currentRunText.append('\n')
+                                currentText.append('\n')
+                            } else if (inParagraph) {
+                                currentText.append('\n')
+                            }
+                        }
                         "blip" -> if (inParagraph && !inTableCell) {
                             val embedId = attrValue(parser, "embed")
                             val relTarget = relsMap[embedId]
@@ -262,6 +351,26 @@ object WriterCodec {
                 }
                 XmlPullParser.END_TAG -> {
                     when (localName(parser.name)) {
+                        "rPr" -> inRunProps = false
+                        "pPr" -> inParagraphProps = false
+                        "r" -> if (inRun && !inTableCell) {
+                            inRun = false
+                            val runStr = currentRunText.toString()
+                            if (runStr.isNotEmpty()) {
+                                val resolvedStyle = WriterTextStyle(
+                                    bold = rBold || pBold || currentKind == ParagraphKind.HEADING_1 || currentKind == ParagraphKind.HEADING_2,
+                                    italic = rItalic || pItalic || currentKind == ParagraphKind.QUOTE,
+                                    underline = rUnderline || pUnderline,
+                                    strikethrough = rStrike || pStrike,
+                                    fontSizeSp = rFontSize ?: pFontSize,
+                                    fontFamilyName = rFontName ?: pFontName,
+                                    textColorHex = rColor ?: pColor,
+                                    highlightColorHex = rHighlight ?: pHighlight,
+                                    align = currentAlign
+                                )
+                                currentRunSegments.add(runStr to resolvedStyle)
+                            }
+                        }
                         "p" -> if (inParagraph && !inTableCell) {
                             inParagraph = false
                             val str = currentText.toString()
@@ -269,19 +378,32 @@ object WriterCodec {
                                 if (str == "---") {
                                     blocks.add(WriterBlock.HorizontalRule())
                                 } else {
+                                    val firstStyle = currentRunSegments.firstOrNull()?.second ?: WriterTextStyle(
+                                        bold = pBold || currentKind == ParagraphKind.HEADING_1 || currentKind == ParagraphKind.HEADING_2,
+                                        italic = pItalic || currentKind == ParagraphKind.QUOTE,
+                                        underline = pUnderline,
+                                        strikethrough = pStrike,
+                                        fontSizeSp = pFontSize,
+                                        fontFamilyName = pFontName,
+                                        textColorHex = pColor,
+                                        highlightColorHex = pHighlight,
+                                        align = currentAlign
+                                    )
+                                    val spans = mutableListOf<WriterCharacterSpan>()
+                                    var posAcc = 0
+                                    currentRunSegments.forEach { (segStr, segStyle) ->
+                                        val segEnd = posAcc + segStr.length
+                                        if (segStyle != firstStyle && segEnd > posAcc) {
+                                            spans.add(WriterCharacterSpan(posAcc, segEnd, segStyle))
+                                        }
+                                        posAcc = segEnd
+                                    }
                                     blocks.add(
                                         WriterBlock.Paragraph(
                                             text = str,
                                             kind = currentKind,
-                                            style = WriterTextStyle(
-                                                bold = currentBold || currentKind == ParagraphKind.HEADING_1 || currentKind == ParagraphKind.HEADING_2,
-                                                italic = currentItalic || currentKind == ParagraphKind.QUOTE,
-                                                underline = currentUnderline,
-                                                strikethrough = currentStrike,
-                                                fontSizeSp = currentFontSize,
-                                                textColorHex = currentColor,
-                                                align = currentAlign
-                                            )
+                                            style = firstStyle,
+                                            spans = WriterTextAndTableEngine.normalizeSpans(str.length, firstStyle, spans)
                                         )
                                     )
                                 }
@@ -318,7 +440,9 @@ object WriterCodec {
         return WriterDocument(
             title = title,
             format = DocumentFormat.DOCX,
-            blocks = blocks.ifEmpty { listOf(WriterBlock.Paragraph(text = "")) }
+            blocks = blocks.ifEmpty { listOf(WriterBlock.Paragraph(text = "")) },
+            orientation = docOrientation,
+            pageSize = docPageSize
         )
     }
 
@@ -359,21 +483,51 @@ object WriterCodec {
                         ParagraphKind.NUMBERED -> "${numberedCounter++}. "
                         else -> { numberedCounter = 1; "" }
                     }
-                    val colorHex = block.style.textColorHex.removePrefix("#").take(6).ifEmpty { "171C24" }
-                    val halfPts = (block.style.fontSizeSp * 2).toInt()
+                    fun appendRunPropsXml(st: WriterTextStyle) {
+                        val colorHex = st.textColorHex.removePrefix("#").take(6).ifEmpty { "171C24" }
+                        val halfPts = (st.fontSizeSp * 2).toInt().coerceIn(16, 96)
+                        bodyXml.append("<w:rPr>")
+                        bodyXml.append("<w:rFonts w:ascii=\"${escapeXml(st.fontFamilyName)}\" w:hAnsi=\"${escapeXml(st.fontFamilyName)}\"/>")
+                        if (st.bold) bodyXml.append("<w:b/>")
+                        if (st.italic) bodyXml.append("<w:i/>")
+                        if (st.underline) bodyXml.append("<w:u w:val=\"single\"/>")
+                        if (st.strikethrough) bodyXml.append("<w:strike/>")
+                        bodyXml.append("<w:color w:val=\"$colorHex\"/>")
+                        st.highlightColorHex?.let { hl ->
+                            val hlVal = when (hl.uppercase()) {
+                                "#FEF08A" -> "yellow"
+                                "#BBF7D0" -> "green"
+                                "#BFDBFE" -> "cyan"
+                                "#FBCFE8" -> "magenta"
+                                else -> "yellow"
+                            }
+                            bodyXml.append("<w:highlight w:val=\"$hlVal\"/>")
+                        }
+                        bodyXml.append("<w:sz w:val=\"$halfPts\"/>")
+                        bodyXml.append("</w:rPr>")
+                    }
                     bodyXml.append("<w:p><w:pPr>")
                     if (styleId != null) bodyXml.append("<w:pStyle w:val=\"$styleId\"/>")
                     bodyXml.append("<w:jc w:val=\"$jc\"/>")
-                    bodyXml.append("</w:pPr><w:r><w:rPr>")
-                    if (block.style.bold) bodyXml.append("<w:b/>")
-                    if (block.style.italic) bodyXml.append("<w:i/>")
-                    if (block.style.underline) bodyXml.append("<w:u w:val=\"single\"/>")
-                    if (block.style.strikethrough) bodyXml.append("<w:strike/>")
-                    bodyXml.append("<w:color w:val=\"$colorHex\"/>")
-                    bodyXml.append("<w:sz w:val=\"$halfPts\"/>")
-                    bodyXml.append("</w:rPr><w:t xml:space=\"preserve\">")
-                    bodyXml.append(escapeXml(prefix + block.text))
-                    bodyXml.append("</w:t></w:r></w:p>")
+                    bodyXml.append("</w:pPr>")
+                    if (prefix.isNotEmpty()) {
+                        bodyXml.append("<w:r>")
+                        appendRunPropsXml(block.style)
+                        bodyXml.append("<w:t xml:space=\"preserve\">${escapeXml(prefix)}</w:t></w:r>")
+                    }
+                    val runs = WriterTextAndTableEngine.resolveContinuousRuns(block)
+                    if (runs.isEmpty()) {
+                        bodyXml.append("<w:r>")
+                        appendRunPropsXml(block.style)
+                        bodyXml.append("<w:t xml:space=\"preserve\"></w:t></w:r>")
+                    } else {
+                        runs.forEach { run ->
+                            bodyXml.append("<w:r>")
+                            appendRunPropsXml(run.style)
+                            bodyXml.append("<w:t xml:space=\"preserve\">${escapeXml(block.text.substring(run.start, run.end))}</w:t></w:r>")
+                        }
+                    }
+                    bodyXml.append("</w:p>")
                 }
                 is WriterBlock.Table -> {
                     numberedCounter = 1
@@ -400,7 +554,7 @@ object WriterCodec {
                 }
                 is WriterBlock.HorizontalRule -> {
                     numberedCounter = 1
-                    bodyXml.append("<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"C8CED8\"/></w:pBdr></w:pPr><w:r><w:t>---</w:t></w:r></w:p>")
+                    bodyXml.append("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>")
                 }
                 is WriterBlock.Image -> {
                     numberedCounter = 1
@@ -443,7 +597,11 @@ object WriterCodec {
             }
         }
 
-        val documentXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    val pgW = document.pageSize.widthTwips(document.orientation)
+    val pgH = document.pageSize.heightTwips(document.orientation)
+    val orientAttr = if (document.orientation == PageOrientation.LANDSCAPE) " w:orient=\"landscape\"" else ""
+    val marginTwips = (WriterPaginator.marginPtFromDp(document.pageMarginDp) * 20).toInt().coerceIn(400, 2880)
+    val documentXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
   xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
   xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
@@ -451,7 +609,7 @@ object WriterCodec {
   xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
   <w:body>
     $bodyXml
-    <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+    <w:sectPr><w:pgSz w:w="$pgW" w:h="$pgH"$orientAttr/><w:pgMar w:top="$marginTwips" w:right="$marginTwips" w:bottom="$marginTwips" w:left="$marginTwips"/></w:sectPr>
   </w:body>
 </w:document>"""
 
@@ -770,7 +928,7 @@ object WriterCodec {
   xmlns:dc="http://purl.org/dc/elements/1.1/"
   xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" office:version="1.3">
   <office:meta>
-    <meta:generator>NexoDesk/25.4 (Android)</meta:generator>
+    <meta:generator>NexoDesk/${BuildConfig.VERSION_NAME} (Android)</meta:generator>
     <dc:creator>${escapeXml(document.author)}</dc:creator>
     <dc:title>${escapeXml(document.title)}</dc:title>
   </office:meta>

@@ -27,9 +27,13 @@ val JetBrainsMonoFontFamily = FontFamily(
 )
 
 fun officeFontFamilyByName(name: String): FontFamily = when (name) {
-    "Serif", "Source Serif", "Liberation Serif", "Georgia" -> SourceSerifFontFamily
-    "Monospace", "JetBrains Mono", "Liberation Mono", "Courier New" -> JetBrainsMonoFontFamily
-    else -> InterFontFamily
+    "Roboto", "Open Sans" -> FontFamily.SansSerif
+    "Arial", "Calibri", "Verdana", "Inter" -> InterFontFamily
+    "Times New Roman", "Georgia" -> FontFamily.Serif
+    "Serif", "Source Serif", "Liberation Serif" -> SourceSerifFontFamily
+    "Courier New" -> FontFamily.Monospace
+    "Monospace", "JetBrains Mono", "Liberation Mono" -> JetBrainsMonoFontFamily
+    else -> FontFamily.SansSerif
 }
 
 val NexoDeskTypography = Typography(

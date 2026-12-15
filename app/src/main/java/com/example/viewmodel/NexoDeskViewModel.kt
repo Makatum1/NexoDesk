@@ -24,7 +24,9 @@ import com.example.engine.PdfSplitMode
 import com.example.engine.PdfTextStampAnnotation
 import com.example.engine.PdfToDocxConverter
 import com.example.engine.PdfWatermarkOptions
+import com.example.engine.PaginatedDocumentResult
 import com.example.engine.ScannedPage
+import com.example.engine.WriterPaginator
 import com.example.model.CalcWorkbook
 import com.example.model.DocumentFormat
 import com.example.model.ImpressPresentation
@@ -33,14 +35,17 @@ import com.example.model.ParagraphKind
 import com.example.model.WriterBlock
 import com.example.model.WriterDocument
 import com.example.ui.theme.AppThemeMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class DocumentFilter(val spanishLabel: String) {
@@ -107,6 +112,7 @@ sealed interface PdfConversionUiState {
 data class PendingExport(
     val entity: DocumentEntity,
     val asPdf: Boolean,
+    val targetFormat: DocumentFormat = entity.format,
     val writerSnapshot: WriterDocument? = null,
     val calcSnapshot: CalcWorkbook? = null,
     val impressSnapshot: ImpressPresentation? = null
@@ -165,6 +171,8 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
     // Active Editor States + Undo/Redo stacks
     private val _writerDoc = MutableStateFlow<WriterDocument?>(null)
     val writerDoc: StateFlow<WriterDocument?> = _writerDoc.asStateFlow()
+    private val _writerPagination = MutableStateFlow<PaginatedDocumentResult?>(null)
+    val writerPagination: StateFlow<PaginatedDocumentResult?> = _writerPagination.asStateFlow()
     private val writerUndoStack = ArrayDeque<WriterDocument>()
     private val writerRedoStack = ArrayDeque<WriterDocument>()
 
@@ -287,6 +295,17 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
     init {
         viewModelScope.launch {
             repository.ensureStarterDocuments(settingsFlow.value.authorName)
+        }
+        viewModelScope.launch {
+            _writerDoc.collectLatest { doc ->
+                if (doc == null) {
+                    _writerPagination.value = null
+                } else {
+                    _writerPagination.value = withContext(Dispatchers.Default) {
+                        WriterPaginator.paginate(doc)
+                    }
+                }
+            }
         }
     }
 
@@ -885,7 +904,11 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
                 } else {
                     when (entity.module) {
                         OfficeModule.WRITER -> {
-                            _writerDoc.value = repository.loadWriterDocument(entity)
+                            val loaded = repository.loadWriterDocument(entity)
+                            _writerPagination.value = withContext(Dispatchers.Default) {
+                                WriterPaginator.paginate(loaded)
+                            }
+                            _writerDoc.value = loaded
                             _activeScreen.value = ActiveScreen.WriterEditor(entity)
                         }
                         OfficeModule.CALC -> {
@@ -1125,7 +1148,11 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun requestExport(entity: DocumentEntity, asPdf: Boolean) {
+    fun requestExport(
+        entity: DocumentEntity,
+        asPdf: Boolean,
+        targetFormat: DocumentFormat = entity.format
+    ) {
         val activeScreenVal = _activeScreen.value
         val activeMatchesEntity = when (activeScreenVal) {
             is ActiveScreen.WriterEditor -> activeScreenVal.entity.id == entity.id
@@ -1136,6 +1163,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         _pendingExport.value = PendingExport(
             entity = entity,
             asPdf = asPdf,
+            targetFormat = targetFormat,
             writerSnapshot = if (activeMatchesEntity && entity.module == OfficeModule.WRITER) _writerDoc.value else null,
             calcSnapshot = if (activeMatchesEntity && entity.module == OfficeModule.CALC) _calcWorkbook.value else null,
             impressSnapshot = if (activeMatchesEntity && entity.module == OfficeModule.IMPRESS) _impressPresentation.value else null
@@ -1167,16 +1195,36 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
                         _snackbarMessage.value = "PDF exportado correctamente"
                     }
                     pending.writerSnapshot != null -> {
-                        repository.exportWriterToUri(pending.entity.format, pending.writerSnapshot, uri)
-                        _snackbarMessage.value = "Copia guardada en la ubicación elegida"
+                        repository.exportWriterToUri(pending.targetFormat, pending.writerSnapshot, uri)
+                        _snackbarMessage.value = "Copia (.${pending.targetFormat.extension.uppercase()}) guardada en la ubicación elegida"
                     }
                     pending.calcSnapshot != null -> {
-                        repository.exportCalcToUri(pending.entity.format, pending.calcSnapshot, uri)
-                        _snackbarMessage.value = "Copia guardada en la ubicación elegida"
+                        repository.exportCalcToUri(pending.targetFormat, pending.calcSnapshot, uri)
+                        _snackbarMessage.value = "Copia (.${pending.targetFormat.extension.uppercase()}) guardada en la ubicación elegida"
                     }
                     pending.impressSnapshot != null -> {
-                        repository.exportImpressToUri(pending.entity.format, pending.impressSnapshot, uri)
-                        _snackbarMessage.value = "Copia guardada en la ubicación elegida"
+                        repository.exportImpressToUri(pending.targetFormat, pending.impressSnapshot, uri)
+                        _snackbarMessage.value = "Copia (.${pending.targetFormat.extension.uppercase()}) guardada en la ubicación elegida"
+                    }
+                    pending.targetFormat != pending.entity.format && pending.entity.format != DocumentFormat.PDF -> {
+                        when (pending.entity.module) {
+                            OfficeModule.WRITER -> repository.exportWriterToUri(
+                                pending.targetFormat,
+                                repository.loadWriterDocument(pending.entity),
+                                uri
+                            )
+                            OfficeModule.CALC -> repository.exportCalcToUri(
+                                pending.targetFormat,
+                                repository.loadCalcWorkbook(pending.entity),
+                                uri
+                            )
+                            OfficeModule.IMPRESS -> repository.exportImpressToUri(
+                                pending.targetFormat,
+                                repository.loadImpressPresentation(pending.entity),
+                                uri
+                            )
+                        }
+                        _snackbarMessage.value = "Copia (.${pending.targetFormat.extension.uppercase()}) guardada en la ubicación elegida"
                     }
                     else -> {
                         repository.exportToUri(pending.entity, uri)

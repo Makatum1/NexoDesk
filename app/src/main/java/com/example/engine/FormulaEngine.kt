@@ -3,21 +3,13 @@ package com.example.engine
 import com.example.model.CalcSheet
 import com.example.model.CellCoord
 import com.example.model.CellNumberFormat
-import java.text.DecimalFormat
-import java.text.DecimalFormatSymbols
-import java.text.SimpleDateFormat
-import java.util.Date
+import com.example.model.EsFormat
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.round
 
 object FormulaEngine {
-
-    private val spanishSymbols = DecimalFormatSymbols(Locale("es", "ES")).apply {
-        decimalSeparator = ','
-        groupingSeparator = '.'
-    }
 
     data class EvalResult(
         val displayValue: String,
@@ -72,39 +64,21 @@ object FormulaEngine {
     fun formatNumber(value: Double, format: CellNumberFormat, decimals: Int = 2): String {
         val clean = if (abs(value) < 1e-12) 0.0 else value
         val dec = decimals.coerceIn(0, 6)
-        val decPattern = if (dec == 0) "#,##0" else "#,##0.${"0".repeat(dec)}"
         return when (format) {
             CellNumberFormat.GENERAL -> {
                 if (clean == clean.toLong().toDouble() && abs(clean) < 1e12) {
-                    DecimalFormat("#,##0", spanishSymbols).format(clean)
+                    EsFormat.formatNumber(clean, decimals = 0, fixedDecimals = false)
                 } else {
-                    DecimalFormat("#,##0.##", spanishSymbols).format(clean)
+                    EsFormat.formatNumber(clean, decimals = 2, fixedDecimals = false)
                 }
             }
-            CellNumberFormat.NUMBER -> DecimalFormat(decPattern, spanishSymbols).format(clean)
-            CellNumberFormat.CURRENCY -> "${DecimalFormat(decPattern, spanishSymbols).format(clean)} €"
-            CellNumberFormat.PERCENT -> {
-                val pctPattern = if (dec == 0) "#,##0" else "#,##0.${"0".repeat(dec.coerceAtMost(3))}"
-                "${DecimalFormat(pctPattern, spanishSymbols).format(clean * 100.0)}%"
-            }
+            CellNumberFormat.NUMBER -> EsFormat.formatNumber(clean, decimals = dec, fixedDecimals = true)
+            CellNumberFormat.CURRENCY -> EsFormat.formatCurrency(clean, decimals = dec)
+            CellNumberFormat.PERCENT -> EsFormat.formatPercent(clean, decimals = dec.coerceAtMost(3), fixedDecimals = false)
         }
     }
 
-    fun parseNumber(raw: String): Double? {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return null
-        if (trimmed.endsWith("%")) {
-            val base = trimmed.dropLast(1).replace(" ", "").replace(",", ".").toDoubleOrNull()
-            return base?.div(100.0)
-        }
-        val cleaned = trimmed.replace("€", "").replace("$", "").replace(" ", "")
-        cleaned.toDoubleOrNull()?.let { return it }
-        // Support Spanish format e.g. 1.234,56
-        if (cleaned.contains(",") && (!cleaned.contains(".") || cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.'))) {
-            return cleaned.replace(".", "").replace(",", ".").toDoubleOrNull()
-        }
-        return null
-    }
+    fun parseNumber(raw: String): Double? = EsFormat.parseNumber(raw)
 
     private fun evaluateExpression(
         expr: String,
@@ -281,16 +255,21 @@ object FormulaEngine {
                 return v
             }
 
-            // Number literal
+            // Number literal (acepta formato español 1.500,50, 1,5 y 1.5)
             if (ch.isDigit() || ch == '.') {
                 val start = pos
-                while (pos < input.length && (input[pos].isDigit() || input[pos] == '.' || input[pos] == ',')) {
-                    // Stop if comma is an argument separator outside decimal context
-                    if (input[pos] == ',' && input.getOrNull(pos + 1)?.isDigit() != true) break
-                    pos++
+                while (pos < input.length) {
+                    val cur = input[pos]
+                    if (cur.isDigit()) {
+                        pos++
+                    } else if ((cur == '.' || cur == ',') && input.getOrNull(pos + 1)?.isDigit() == true) {
+                        pos++
+                    } else {
+                        break
+                    }
                 }
-                val token = input.substring(start, pos).replace(',', '.')
-                var num = token.toDoubleOrNull() ?: 0.0
+                val token = input.substring(start, pos)
+                var num = EsFormat.parseNumber(token) ?: 0.0
                 if (peek() == '%') {
                     pos++
                     num /= 100.0
@@ -328,9 +307,29 @@ object FormulaEngine {
             throw IllegalArgumentException("Carácter inesperado: $ch")
         }
 
+        private fun hasTopLevelSemicolon(): Boolean {
+            var scan = pos
+            var depth = 0
+            var inQ = false
+            while (scan < input.length) {
+                val c = input[scan++]
+                if (c == '"') {
+                    inQ = !inQ
+                } else if (!inQ) {
+                    when (c) {
+                        '(' -> depth++
+                        ')' -> if (depth == 0) return false else depth--
+                        ';' -> if (depth == 0) return true
+                    }
+                }
+            }
+            return false
+        }
+
         private fun parseRawArguments(): List<String> {
             val args = mutableListOf<String>()
             val current = StringBuilder()
+            val usesSemicolon = hasTopLevelSemicolon()
             var depth = 0
             var inQuotes = false
             while (pos < input.length) {
@@ -351,8 +350,19 @@ object FormulaEngine {
                                 current.append(c)
                             }
                         }
-                        ';', ',' -> {
+                        ';' -> {
                             if (depth == 0) {
+                                args.add(current.toString().trim())
+                                current.clear()
+                            } else {
+                                current.append(c)
+                            }
+                        }
+                        ',' -> {
+                            val prevCh = input.getOrNull(pos - 2)
+                            val nextCh = input.getOrNull(pos)
+                            val isDecimalComma = prevCh?.isDigit() == true && nextCh?.isDigit() == true
+                            if (depth == 0 && !usesSemicolon && !isDecimalComma) {
                                 args.add(current.toString().trim())
                                 current.clear()
                             } else {
@@ -424,7 +434,7 @@ object FormulaEngine {
                         if (v is Double && v == v.toLong().toDouble()) v.toLong().toString() else v.toString()
                     }
                 }
-                "HOY", "TODAY" -> SimpleDateFormat("dd/MM/yyyy", Locale("es", "ES")).format(Date())
+                "HOY", "TODAY" -> EsFormat.formatShortDate()
                 else -> throw IllegalArgumentException("Función desconocida: $name")
             }
         }

@@ -7,6 +7,7 @@ import com.example.model.CellCoord
 import com.example.model.CellNumberFormat
 import com.example.model.CellStyle
 import com.example.model.DocumentFormat
+import com.example.model.EsFormat
 import com.example.model.ImpressPresentation
 import com.example.model.OfficeModule
 import com.example.model.ParagraphKind
@@ -36,17 +37,20 @@ object TemplateCatalog {
         OfficeTemplate("writer_cv", "Currículum profesional", "Perfil, experiencia y formación académica", OfficeModule.WRITER),
         OfficeTemplate("calc_blank", "Hoja en blanco", "Cuadrícula lista para datos y fórmulas", OfficeModule.CALC),
         OfficeTemplate("calc_budget", "Presupuesto mensual", "Ingresos, gastos y balance con fórmulas", OfficeModule.CALC),
-        OfficeTemplate("calc_invoice", "Factura de servicios", "Subtotal, IVA del 21% y total automático", OfficeModule.CALC),
+        OfficeTemplate("calc_invoice", "Factura de servicios", "Subtotal, IVA del 21 % y total automático", OfficeModule.CALC),
         OfficeTemplate("impress_blank", "Presentación en blanco", "Diapositiva limpia lista para diseñar", OfficeModule.IMPRESS),
         OfficeTemplate("impress_corp", "Informe ejecutivo", "Diapositivas corporativas con resumen", OfficeModule.IMPRESS),
         OfficeTemplate("impress_pitch", "Propuesta de proyecto", "Objetivos, cronograma y próximos pasos", OfficeModule.IMPRESS)
     )
 
     fun createWriterFromTemplate(templateId: String, title: String, format: DocumentFormat, author: String): WriterDocument {
+        val nowMs = System.currentTimeMillis()
+        val todayLong = EsFormat.formatLongDate(nowMs)
+        val todayShort = EsFormat.formatShortDate(nowMs)
         val blocks: List<WriterBlock> = when (templateId) {
             "writer_minutes" -> listOf(
                 WriterBlock.Paragraph(text = title, kind = ParagraphKind.HEADING_1, style = WriterTextStyle(bold = true, fontSizeSp = 24f, textColorHex = "#1B6AC9")),
-                WriterBlock.Paragraph(text = "Fecha: 14 de diciembre de 2026  •  Ubicación: Sala Principal", kind = ParagraphKind.NORMAL, style = WriterTextStyle(italic = true, textColorHex = "#515B6B")),
+                WriterBlock.Paragraph(text = "Fecha: $todayLong  •  Ubicación: Sala Principal", kind = ParagraphKind.NORMAL, style = WriterTextStyle(italic = true, textColorHex = "#515B6B")),
                 WriterBlock.HorizontalRule(),
                 WriterBlock.Paragraph(text = "1. Asistentes", kind = ParagraphKind.HEADING_2, style = WriterTextStyle(bold = true, fontSizeSp = 18f)),
                 WriterBlock.Paragraph(text = "Dirección de Producto — Coordinación general", kind = ParagraphKind.BULLET),
@@ -56,15 +60,15 @@ object TemplateCatalog {
                 WriterBlock.Table(
                     rows = listOf(
                         listOf("Acción", "Responsable", "Fecha límite"),
-                        listOf("Revisar compatibilidad ODF y OOXML", "Ingeniería", "18/12/2026"),
-                        listOf("Finalizar guía de estilo en español", "Diseño", "20/12/2026"),
-                        listOf("Publicar versión candidata", "Producto", "22/12/2026")
+                        listOf("Revisar compatibilidad ODF y OOXML", "Ingeniería", EsFormat.formatShortDate(nowMs + 3L * 86_400_000L)),
+                        listOf("Finalizar guía de estilo en español", "Diseño", EsFormat.formatShortDate(nowMs + 5L * 86_400_000L)),
+                        listOf("Publicar versión candidata", "Producto", todayShort)
                     )
                 ),
                 WriterBlock.Paragraph(text = "Nota: La próxima reunión de seguimiento queda fijada para el lunes a las 10:00 h.", kind = ParagraphKind.QUOTE, style = WriterTextStyle(italic = true, textColorHex = "#394456"))
             )
             "writer_letter" -> listOf(
-                WriterBlock.Paragraph(text = "Madrid, 14 de diciembre de 2026", kind = ParagraphKind.NORMAL, style = WriterTextStyle(align = TextAlignOption.RIGHT, textColorHex = "#515B6B")),
+                WriterBlock.Paragraph(text = "Madrid, $todayLong", kind = ParagraphKind.NORMAL, style = WriterTextStyle(align = TextAlignOption.RIGHT, textColorHex = "#515B6B")),
                 WriterBlock.Paragraph(text = "Estimado/a cliente:", kind = ParagraphKind.HEADING_2, style = WriterTextStyle(bold = true, fontSizeSp = 17f)),
                 WriterBlock.Paragraph(text = "Nos complace ponernos en contacto con usted para presentarle nuestra propuesta de colaboración para el próximo trimestre. Hemos preparado toda la documentación en formatos abiertos y totalmente compatibles."),
                 WriterBlock.Paragraph(text = "Quedamos a su entera disposición para resolver cualquier duda o concertar una reunión cuando mejor le convenga."),
@@ -114,7 +118,7 @@ object TemplateCatalog {
 
                         CellCoord(2, 0) to CalcCell("Alimentación"),
                         CellCoord(2, 1) to CalcCell("420", currencyStyle),
-                        CellCoord(2, 2) to CalcCell("395.5", currencyStyle),
+                        CellCoord(2, 2) to CalcCell("395,5", currencyStyle),
                         CellCoord(2, 3) to CalcCell("=B3-C3", currencyStyle),
 
                         CellCoord(3, 0) to CalcCell("Transporte"),
@@ -171,12 +175,12 @@ object TemplateCatalog {
 
                         CellCoord(4, 2) to CalcCell("Base imponible", CellStyle(bold = true)),
                         CellCoord(4, 3) to CalcCell("=SUMA(D2:D3)", currencyStyle),
-                        CellCoord(5, 2) to CalcCell("IVA (21%)", CellStyle(bold = true)),
-                        CellCoord(5, 3) to CalcCell("=D5*0.21", currencyStyle),
+                        CellCoord(5, 2) to CalcCell("IVA (21 %)", CellStyle(bold = true)),
+                        CellCoord(5, 3) to CalcCell("=D5*0,21", currencyStyle),
                         CellCoord(6, 2) to CalcCell("TOTAL FACTURA", CellStyle(bold = true, backgroundColorHex = "#EDF7F1")),
                         CellCoord(6, 3) to CalcCell("=D5+D6", totalStyle),
                         CellCoord(8, 0) to CalcCell("Margen objetivo"),
-                        CellCoord(8, 1) to CalcCell("0.28", percentStyle)
+                        CellCoord(8, 1) to CalcCell("0,28", percentStyle)
                     )
                 )
             )

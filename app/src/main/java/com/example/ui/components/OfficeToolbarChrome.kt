@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -179,6 +180,43 @@ fun OfficeToolbarButton(
     ) {
         Icon(
             imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+/**
+ * Variante de botón de barra de herramientas usando un Painter/Drawable personalizado (ej. goma de borrar).
+ */
+@Composable
+fun OfficePainterToolbarButton(
+    painter: Painter,
+    contentDescription: String,
+    accentColor: Color,
+    active: Boolean = false,
+    enabled: Boolean = true,
+    testTag: String? = null,
+    onClick: () -> Unit
+) {
+    val bg = if (active) accentColor.copy(alpha = 0.16f) else Color.Transparent
+    val tint = when {
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f)
+        active -> accentColor
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .clickable(enabled = enabled, onClick = onClick)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painter = painter,
             contentDescription = contentDescription,
             tint = tint,
             modifier = Modifier.size(20.dp)

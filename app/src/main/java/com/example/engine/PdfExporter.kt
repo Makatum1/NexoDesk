@@ -9,121 +9,228 @@ import com.example.model.CellCoord
 import com.example.model.ImpressPresentation
 import com.example.model.ParagraphKind
 import com.example.model.SlideElementKind
+import com.example.model.TextAlignOption
 import com.example.model.WriterBlock
+import com.example.model.WriterCharacterSpan
 import com.example.model.WriterDocument
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.roundToInt
 
 object PdfExporter {
 
+    private fun typefaceFor(fontFamilyName: String, bold: Boolean, italic: Boolean): Typeface {
+        val tfStyle = when {
+            bold && italic -> Typeface.BOLD_ITALIC
+            bold -> Typeface.BOLD
+            italic -> Typeface.ITALIC
+            else -> Typeface.NORMAL
+        }
+        val base = when (fontFamilyName) {
+            "Times New Roman", "Georgia", "Serif", "Source Serif", "Liberation Serif" -> Typeface.SERIF
+            "JetBrains Mono", "Monospace", "Courier New", "Liberation Mono" -> Typeface.MONOSPACE
+            else -> Typeface.SANS_SERIF
+        }
+        return Typeface.create(base, tfStyle)
+    }
+
+    private data class StyledPiece(
+        val text: String,
+        val paint: Paint,
+        val highlightColor: Int?
+    )
+
     fun exportWriterToPdf(document: WriterDocument, outFile: File) {
+        val paginated = WriterPaginator.paginate(document)
         val pdf = PdfDocument()
-        val pageWidth = 595 // A4 72dpi
-        val pageHeight = 842
-        val margin = 48f
-        val maxWidth = pageWidth - margin * 2
-
-        var pageNumber = 1
-        var page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
-        var canvas = page.canvas
-        var y = margin + 16f
-
-        fun ensureSpace(needed: Float) {
-            if (y + needed > pageHeight - margin) {
-                pdf.finishPage(page)
-                pageNumber++
-                page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
-                canvas = page.canvas
-                y = margin + 16f
-            }
-        }
-
+        val pageWidth = paginated.pageWidthPt.roundToInt().coerceAtLeast(240)
+        val pageHeight = paginated.pageHeightPt.roundToInt().coerceAtLeast(240)
+        val margin = paginated.marginPt
+        val maxWidth = paginated.contentWidthPt
         var numberedIdx = 1
-        document.blocks.forEach { block ->
-            when (block) {
-                is WriterBlock.Paragraph -> {
-                    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        textSize = block.style.fontSizeSp.coerceIn(10f, 30f)
-                        color = runCatching { Color.parseColor(block.style.textColorHex) }.getOrDefault(Color.DKGRAY)
-                        val tfStyle = when {
-                            block.style.bold && block.style.italic -> Typeface.BOLD_ITALIC
-                            block.style.bold -> Typeface.BOLD
-                            block.style.italic -> Typeface.ITALIC
-                            else -> Typeface.NORMAL
-                        }
-                        typeface = Typeface.create(Typeface.SANS_SERIF, tfStyle)
-                        isUnderlineText = block.style.underline
-                        isStrikeThruText = block.style.strikethrough
-                    }
-                    val prefix = when (block.kind) {
-                        ParagraphKind.BULLET -> "• "
-                        ParagraphKind.NUMBERED -> "${numberedIdx++}. "
-                        ParagraphKind.QUOTE -> "│ "
-                        else -> { numberedIdx = 1; "" }
-                    }
-                    val lines = wrapText(prefix + block.text, paint, maxWidth)
-                    val lineHeight = paint.textSize * 1.45f
-                    lines.forEach { line ->
-                        ensureSpace(lineHeight)
-                        canvas.drawText(line, margin, y, paint)
-                        y += lineHeight
-                    }
-                    y += if (block.kind == ParagraphKind.HEADING_1) 12f else 6f
-                }
-                is WriterBlock.Table -> {
-                    numberedIdx = 1
-                    val colCount = block.rows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
-                    val colWidth = maxWidth / colCount
-                    val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 11f; color = Color.DKGRAY }
-                    val borderPaint = Paint().apply { style = Paint.Style.STROKE; color = Color.LTGRAY; strokeWidth = 1f }
-                    val headerBg = Paint().apply { style = Paint.Style.FILL; color = Color.parseColor("#E8EFF8") }
 
-                    block.rows.forEachIndexed { rIdx, row ->
-                        val rowHeight = 24f
-                        ensureSpace(rowHeight + 4f)
-                        if (rIdx == 0 && block.hasHeaderRow) {
-                            canvas.drawRect(margin, y - 16f, margin + maxWidth, y - 16f + rowHeight, headerBg)
-                            cellPaint.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        paginated.pages.forEachIndexed { pIdx, pageData ->
+            val page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pIdx + 1).create())
+            val canvas = page.canvas
+            var y = margin + 14f
+
+            pageData.elements.forEach { el ->
+                when (el) {
+                    is PaginatedPageElement.ParagraphSlice -> {
+                        val block = el.paragraph
+                        val prefix = if (!el.isContinuationFromPrevPage) {
+                            when (block.kind) {
+                                ParagraphKind.BULLET -> "• "
+                                ParagraphKind.NUMBERED -> "${numberedIdx++}. "
+                                ParagraphKind.QUOTE -> "│ "
+                                else -> { numberedIdx = 1; "" }
+                            }
+                        } else ""
+
+                        val sliceStart = el.sliceStartInParagraph.coerceIn(0, block.text.length)
+                        val sliceEnd = el.sliceEndInParagraph.coerceIn(sliceStart, block.text.length)
+                        val runs = WriterTextAndTableEngine.resolveContinuousRuns(block)
+
+                        val slicePieces = mutableListOf<StyledPiece>()
+                        if (prefix.isNotEmpty()) {
+                            slicePieces.add(
+                                StyledPiece(
+                                    text = prefix,
+                                    paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                        textSize = block.style.fontSizeSp.coerceIn(9f, 40f)
+                                        color = Color.parseColor("#0066CC")
+                                        typeface = typefaceFor(block.style.fontFamilyName, bold = true, italic = false)
+                                    },
+                                    highlightColor = null
+                                )
+                            )
+                        }
+                        runs.forEach { r ->
+                            val ovS = maxOf(sliceStart, r.start)
+                            val ovE = minOf(sliceEnd, r.end)
+                            if (ovE > ovS) {
+                                val st = r.style
+                                val isItalic = st.italic || block.kind == ParagraphKind.QUOTE
+                                val pnt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    textSize = st.fontSizeSp.coerceIn(8f, 40f)
+                                    color = runCatching { Color.parseColor(st.textColorHex) }.getOrDefault(Color.DKGRAY)
+                                    typeface = typefaceFor(
+                                        if (block.kind == ParagraphKind.CODE) "Courier New" else st.fontFamilyName,
+                                        bold = st.bold,
+                                        italic = isItalic
+                                    )
+                                    isUnderlineText = st.underline
+                                    isStrikeThruText = st.strikethrough
+                                }
+                                val hl = st.highlightColorHex?.let { hex ->
+                                    runCatching { Color.parseColor(hex) }.getOrNull()
+                                }
+                                slicePieces.add(StyledPiece(block.text.substring(ovS, ovE), pnt, hl))
+                            }
+                        }
+
+                        if (slicePieces.isEmpty()) {
+                            y += block.style.fontSizeSp * block.style.lineSpacingMultiplier
                         } else {
-                            cellPaint.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+                            val wrappedLines = wrapStyledPieces(slicePieces, maxWidth)
+                            val maxLineSp = slicePieces.maxOfOrNull { it.paint.textSize } ?: block.style.fontSizeSp
+                            val lineHeight = maxLineSp * block.style.lineSpacingMultiplier.coerceIn(1.0f, 2.5f)
+                            wrappedLines.forEach { linePieces ->
+                                if (y > pageHeight - margin + 4f) return@forEach
+                                val totalLineW = linePieces.sumOf { it.paint.measureText(it.text).toDouble() }.toFloat()
+                                var x = when (block.style.align) {
+                                    TextAlignOption.CENTER -> margin + ((maxWidth - totalLineW) / 2f).coerceAtLeast(0f)
+                                    TextAlignOption.RIGHT -> margin + (maxWidth - totalLineW).coerceAtLeast(0f)
+                                    else -> margin
+                                }
+                                linePieces.forEach { piece ->
+                                    val w = piece.paint.measureText(piece.text)
+                                    piece.highlightColor?.let { bgCol ->
+                                        val hlPaint = Paint().apply { color = bgCol; style = Paint.Style.FILL }
+                                        canvas.drawRect(x, y - piece.paint.textSize * 0.9f, x + w, y + piece.paint.textSize * 0.25f, hlPaint)
+                                    }
+                                    canvas.drawText(piece.text, x, y, piece.paint)
+                                    x += w
+                                }
+                                y += lineHeight
+                            }
                         }
-                        row.forEachIndexed { cIdx, cellText ->
-                            val x = margin + cIdx * colWidth
-                            canvas.drawRect(x, y - 16f, x + colWidth, y - 16f + rowHeight, borderPaint)
-                            canvas.drawText(cellText.take(28), x + 4f, y, cellPaint)
+                        if (!el.continuesToNextPage) {
+                            y += if (block.kind == ParagraphKind.HEADING_1) 12f else 6f
                         }
-                        y += rowHeight
                     }
-                    y += 10f
-                }
-                is WriterBlock.HorizontalRule -> {
-                    numberedIdx = 1
-                    ensureSpace(16f)
-                    val linePaint = Paint().apply { color = Color.LTGRAY; strokeWidth = 1.5f }
-                    canvas.drawLine(margin, y, margin + maxWidth, y, linePaint)
-                    y += 16f
-                }
-                is WriterBlock.Image -> {
-                    numberedIdx = 1
-                    val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(block.imagePath) }.getOrNull()
-                    if (bmp != null) {
-                        val scale = (maxWidth / bmp.width.coerceAtLeast(1)).coerceAtMost(1f)
-                        val drawW = (bmp.width * scale).coerceAtMost(maxWidth)
-                        val drawH = (bmp.height * scale).coerceAtMost(pageHeight - margin * 2 - 40f)
-                        ensureSpace(drawH + 14f)
-                        val dst = android.graphics.RectF(margin, y, margin + drawW, y + drawH)
-                        canvas.drawBitmap(bmp, null, dst, null)
-                        y += drawH + 12f
-                        bmp.recycle()
+
+                    is PaginatedPageElement.TableElement -> {
+                        numberedIdx = 1
+                        val block = el.table
+                        val colCount = block.rows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
+                        val colWidth = maxWidth / colCount
+                        val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 11f; color = Color.DKGRAY }
+                        val borderPaint = Paint().apply { style = Paint.Style.STROKE; color = Color.LTGRAY; strokeWidth = 1f }
+                        val headerBg = Paint().apply { style = Paint.Style.FILL; color = Color.parseColor("#E8EFF8") }
+
+                        block.rows.forEachIndexed { rIdx, row ->
+                            val rowHeight = 24f
+                            if (rIdx == 0 && block.hasHeaderRow) {
+                                canvas.drawRect(margin, y - 16f, margin + maxWidth, y - 16f + rowHeight, headerBg)
+                                cellPaint.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                            } else {
+                                cellPaint.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+                            }
+                            row.forEachIndexed { cIdx, cellText ->
+                                val x = margin + cIdx * colWidth
+                                canvas.drawRect(x, y - 16f, x + colWidth, y - 16f + rowHeight, borderPaint)
+                                canvas.drawText(cellText.take(28), x + 4f, y, cellPaint)
+                            }
+                            y += rowHeight
+                        }
+                        y += 10f
+                    }
+
+                    is PaginatedPageElement.ImageElement -> {
+                        numberedIdx = 1
+                        val block = el.image
+                        val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(block.imagePath) }.getOrNull()
+                        if (bmp != null) {
+                            val scale = (maxWidth / bmp.width.coerceAtLeast(1)).coerceAtMost(1f)
+                            val drawW = (bmp.width * scale).coerceAtMost(maxWidth)
+                            val drawH = (bmp.height * scale).coerceAtMost((pageHeight - margin - y).coerceAtLeast(40f))
+                            val dst = android.graphics.RectF(margin, y, margin + drawW, y + drawH)
+                            canvas.drawBitmap(bmp, null, dst, null)
+                            y += drawH + 12f
+                            bmp.recycle()
+                        }
+                    }
+
+                    is PaginatedPageElement.ExplicitPageBreakMarker -> {
+                        numberedIdx = 1
                     }
                 }
             }
+            pdf.finishPage(page)
         }
 
-        pdf.finishPage(page)
         outFile.parentFile?.mkdirs()
         FileOutputStream(outFile).use { pdf.writeTo(it) }
         pdf.close()
+    }
+
+    private fun wrapStyledPieces(pieces: List<StyledPiece>, maxWidth: Float): List<List<StyledPiece>> {
+        val lines = mutableListOf<MutableList<StyledPiece>>()
+        var currentLine = mutableListOf<StyledPiece>()
+        var currentW = 0f
+
+        pieces.forEach { piece ->
+            val words = Regex("""(\S+\s*|\s+)""").findAll(piece.text).map { it.value }.toList()
+            if (words.isEmpty()) return@forEach
+            val buf = StringBuilder()
+            words.forEach { token ->
+                val tokenW = piece.paint.measureText(token)
+                if (currentW + piece.paint.measureText(buf.toString()) + tokenW > maxWidth && (currentLine.isNotEmpty() || buf.isNotEmpty())) {
+                    if (buf.isNotEmpty()) {
+                        currentLine.add(piece.copy(text = buf.toString()))
+                        buf.clear()
+                    }
+                    lines.add(currentLine)
+                    currentLine = mutableListOf()
+                    currentW = 0f
+                    val trimmedLeft = token.trimStart()
+                    if (trimmedLeft.isNotEmpty()) {
+                        buf.append(trimmedLeft)
+                    }
+                } else {
+                    buf.append(token)
+                }
+            }
+            if (buf.isNotEmpty()) {
+                currentLine.add(piece.copy(text = buf.toString()))
+                currentW += piece.paint.measureText(buf.toString())
+            }
+        }
+        if (currentLine.isNotEmpty() || lines.isEmpty()) {
+            lines.add(currentLine)
+        }
+        return lines
     }
 
     fun exportCalcToPdf(workbook: CalcWorkbook, outFile: File) {

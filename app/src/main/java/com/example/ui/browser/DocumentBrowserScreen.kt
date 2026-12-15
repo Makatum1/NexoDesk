@@ -65,7 +65,6 @@ import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Style
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -115,6 +114,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.DocumentEntity
 import com.example.model.DocumentFormat
@@ -122,7 +122,6 @@ import com.example.model.OfficeModule
 import com.example.ui.components.AboutNexoDeskDialog
 import com.example.ui.components.CreateDocumentDialog
 import com.example.ui.components.DocumentDetailsDialog
-import com.example.ui.components.FormatBadge
 import com.example.ui.components.RenameDocumentDialog
 import com.example.ui.components.formatFileSizeSpanish
 import com.example.ui.components.formatRelativeDateSpanish
@@ -772,7 +771,7 @@ fun DocumentBrowserScreen(
                                     onToggleFavorite = { onToggleFavorite(doc) },
                                     onRename = { renameTarget = doc },
                                     onDuplicate = { onDuplicateDocument(doc) },
-                                    onConvert = { onConvertFormat(doc, doc.format.counterpartFormat()) },
+                                    onExportPdfToDocx = { onConvertFormat(doc, DocumentFormat.DOCX) },
                                     onOpenPdfTools = { onOpenPdfTools(doc) },
                                     onOpenPdfOrganizer = { onOpenPdfOrganizer(doc) },
                                     onOpenPdfAnnotate = { onOpenPdfAnnotate(doc) },
@@ -804,7 +803,7 @@ fun DocumentBrowserScreen(
                                     onToggleFavorite = { onToggleFavorite(doc) },
                                     onRename = { renameTarget = doc },
                                     onDuplicate = { onDuplicateDocument(doc) },
-                                    onConvert = { onConvertFormat(doc, doc.format.counterpartFormat()) },
+                                    onExportPdfToDocx = { onConvertFormat(doc, DocumentFormat.DOCX) },
                                     onOpenPdfTools = { onOpenPdfTools(doc) },
                                     onOpenPdfOrganizer = { onOpenPdfOrganizer(doc) },
                                     onOpenPdfAnnotate = { onOpenPdfAnnotate(doc) },
@@ -1066,7 +1065,7 @@ private fun DrawerHeader() {
                     color = Color.White
                 )
                 Text(
-                    text = "Ofimática ODF y Office • v25.4",
+                    text = "Ofimática ODF y Office • v${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.88f)
                 )
@@ -1199,7 +1198,7 @@ private fun DocumentGridCard(
     onToggleFavorite: () -> Unit,
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
-    onConvert: () -> Unit,
+    onExportPdfToDocx: () -> Unit,
     onOpenPdfTools: () -> Unit,
     onOpenPdfOrganizer: () -> Unit,
     onOpenPdfAnnotate: () -> Unit,
@@ -1259,11 +1258,6 @@ private fun DocumentGridCard(
                         )
                     }
                 }
-                FormatBadge(
-                    extension = doc.formatExtension,
-                    module = doc.module,
-                    modifier = Modifier.align(Alignment.TopEnd)
-                )
                 IconButton(
                     onClick = onToggleFavorite,
                     modifier = Modifier
@@ -1322,7 +1316,7 @@ private fun DocumentGridCard(
                         onDismiss = { menuOpen = false },
                         onRename = onRename,
                         onDuplicate = onDuplicate,
-                        onConvert = onConvert,
+                        onExportPdfToDocx = onExportPdfToDocx,
                         onOpenPdfTools = onOpenPdfTools,
                         onOpenPdfOrganizer = onOpenPdfOrganizer,
                         onOpenPdfAnnotate = onOpenPdfAnnotate,
@@ -1347,7 +1341,7 @@ private fun DocumentListRow(
     onToggleFavorite: () -> Unit,
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
-    onConvert: () -> Unit,
+    onExportPdfToDocx: () -> Unit,
     onOpenPdfTools: () -> Unit,
     onOpenPdfOrganizer: () -> Unit,
     onOpenPdfAnnotate: () -> Unit,
@@ -1393,24 +1387,20 @@ private fun DocumentListRow(
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = doc.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    FormatBadge(extension = doc.formatExtension, module = doc.module)
-                }
+                Text(
+                    text = doc.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 val folderSuffix = if (doc.folderName.isNotBlank()) " • 📁 ${doc.folderName}" else ""
                 Text(
                     text = "${formatRelativeDateSpanish(doc.lastModified)} • ${formatFileSizeSpanish(doc.sizeBytes)}$folderSuffix",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             IconButton(onClick = onToggleFavorite) {
@@ -1430,7 +1420,7 @@ private fun DocumentListRow(
                     onDismiss = { menuOpen = false },
                     onRename = onRename,
                     onDuplicate = onDuplicate,
-                    onConvert = onConvert,
+                    onExportPdfToDocx = onExportPdfToDocx,
                     onOpenPdfTools = onOpenPdfTools,
                     onOpenPdfOrganizer = onOpenPdfOrganizer,
                     onOpenPdfAnnotate = onOpenPdfAnnotate,
@@ -1454,7 +1444,7 @@ private fun DocumentOverflowMenu(
     onDismiss: () -> Unit,
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
-    onConvert: () -> Unit,
+    onExportPdfToDocx: () -> Unit,
     onOpenPdfTools: () -> Unit,
     onOpenPdfOrganizer: () -> Unit,
     onOpenPdfAnnotate: () -> Unit,
@@ -1467,7 +1457,6 @@ private fun DocumentOverflowMenu(
     onDelete: () -> Unit
 ) {
     val isPdf = doc.format == DocumentFormat.PDF
-    val targetFormat = doc.format.counterpartFormat()
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         if (doc.isTrashed) {
             DropdownMenuItem(
@@ -1507,7 +1496,7 @@ private fun DocumentOverflowMenu(
             DropdownMenuItem(
                 text = { Text("Exportar a DOCX", fontWeight = FontWeight.SemiBold, color = WriterBlue) },
                 leadingIcon = { Icon(Icons.Filled.Description, null, tint = WriterBlue) },
-                onClick = { onDismiss(); onConvert() }
+                onClick = { onDismiss(); onExportPdfToDocx() }
             )
             HorizontalDivider()
         }
@@ -1521,13 +1510,6 @@ private fun DocumentOverflowMenu(
             leadingIcon = { Icon(Icons.Filled.ContentCopy, null) },
             onClick = { onDismiss(); onDuplicate() }
         )
-        if (!isPdf) {
-            DropdownMenuItem(
-                text = { Text("Convertir a .${targetFormat.extension.uppercase()}") },
-                leadingIcon = { Icon(Icons.Filled.SwapHoriz, null) },
-                onClick = { onDismiss(); onConvert() }
-            )
-        }
         DropdownMenuItem(
             text = { Text("Guardar como…") },
             leadingIcon = { Icon(Icons.Filled.SaveAlt, null) },

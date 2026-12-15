@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Goma de borrar clásica inclinada reconocible -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M16.24,3.56l4.95,4.94c0.78,0.79 0.78,2.05 0,2.84L12.53,20H21v2H7.47c-0.53,0 -1.04,-0.21 -1.41,-0.59L2.81,18.17c-0.78,-0.79 -0.78,-2.05 0,-2.83L13.4,4.76C14.19,3.98 15.46,3.98 16.24,3.56zM5.64,16.75l2.53,2.54h2.5l3.31,-3.31l-4.95,-4.95L5.64,14.42C4.86,15.2 4.86,16.17 5.64,16.75z" />
+</vector>

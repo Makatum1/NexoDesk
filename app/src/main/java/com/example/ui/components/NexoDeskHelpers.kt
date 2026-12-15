@@ -56,8 +56,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -436,6 +438,7 @@ fun ZoomPercentageIndicatorOverlay(
     zoomPercent: Float,
     visible: Boolean,
     accentColor: Color,
+    onResetZoom: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     AnimatedVisibility(
@@ -450,13 +453,51 @@ fun ZoomPercentageIndicatorOverlay(
             border = BorderStroke(1.dp, accentColor.copy(alpha = 0.5f)),
             shadowElevation = 4.dp
         ) {
-            Text(
-                text = "${zoomPercent.roundToInt()}%",
-                color = accentColor,
-                fontWeight = FontWeight.Bold,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = "${zoomPercent.roundToInt()} %",
+                    color = accentColor,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
+                if (onResetZoom != null && abs(zoomPercent - 100f) >= 0.5f) {
+                    Surface(
+                        onClick = onResetZoom,
+                        shape = RoundedCornerShape(12.dp),
+                        color = accentColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = "100 %",
+                            color = accentColor,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Aplica escala estrictamente visual (graphicsLayer) sin alterar la medición lógica del contenido ni el texto.
+ */
+fun Modifier.visualZoomLayout(zoomScale: Float): Modifier = this.layout { measurable, constraints ->
+    val z = zoomScale.coerceIn(0.5f, 3.0f)
+    val placeable = measurable.measure(constraints)
+    val scaledW = (placeable.width * z).roundToInt().coerceAtLeast(1)
+    val scaledH = (placeable.height * z).roundToInt().coerceAtLeast(1)
+    layout(scaledW, scaledH) {
+        placeable.placeWithLayer(0, 0) {
+            scaleX = z
+            scaleY = z
+            transformOrigin = TransformOrigin(0f, 0f)
         }
     }
 }

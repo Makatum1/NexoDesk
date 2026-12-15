@@ -115,6 +115,7 @@ import com.example.engine.NormalizedQuad
 import com.example.engine.ScannedPage
 import com.example.engine.ScannerEngine
 import com.example.engine.ScannerFilter
+import com.example.model.EsFormat
 import com.example.ui.pdf.OcrExtractedTextDialog
 import com.example.ui.theme.CanvasBackdropDark
 import com.example.ui.theme.CanvasBackdropLight
@@ -149,7 +150,7 @@ fun DocumentScannerScreen(
     val scope = rememberCoroutineScope()
 
     val defaultTitle = remember {
-        val stamp = SimpleDateFormat("dd-MM HH-mm", Locale("es", "ES")).format(Date())
+        val stamp = EsFormat.formatShortDateTime().replace("/", "-").replace(":", "-")
         "Escaneo $stamp"
     }
     var scanTitle by remember { mutableStateOf(defaultTitle) }

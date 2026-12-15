@@ -43,9 +43,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.DocumentEntity
 import com.example.model.DocumentFormat
+import com.example.model.EsFormat
 import com.example.model.OfficeModule
 import com.example.ui.theme.CalcGreen
 import com.example.ui.theme.CalcGreenContainer
@@ -55,9 +57,6 @@ import com.example.ui.theme.NexoOrange
 import com.example.ui.theme.PdfRed
 import com.example.ui.theme.WriterBlue
 import com.example.ui.theme.WriterBlueContainer
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 fun modulePrimaryColor(module: OfficeModule): Color = when (module) {
     OfficeModule.WRITER -> WriterBlue
@@ -87,9 +86,9 @@ fun parseHexColor(hex: String?, fallback: Color): Color {
 fun formatFileSizeSpanish(bytes: Long): String {
     if (bytes < 1024L) return "$bytes B"
     val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format(Locale("es", "ES"), "%.1f KB", kb)
+    if (kb < 1024.0) return "${EsFormat.formatNumber(kb, decimals = 1, fixedDecimals = true)} KB"
     val mb = kb / 1024.0
-    return String.format(Locale("es", "ES"), "%.2f MB", mb)
+    return "${EsFormat.formatNumber(mb, decimals = 2, fixedDecimals = true)} MB"
 }
 
 fun formatRelativeDateSpanish(timestamp: Long): String {
@@ -99,7 +98,7 @@ fun formatRelativeDateSpanish(timestamp: Long): String {
         minutes < 1 -> "Ahora mismo"
         minutes < 60 -> "Hace $minutes min"
         minutes < 24 * 60 -> "Hace ${minutes / 60} h"
-        else -> SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("es", "ES")).format(Date(timestamp))
+        else -> EsFormat.formatShortDateTime(timestamp)
     }
 }
 
@@ -322,7 +321,7 @@ fun AboutNexoDeskDialog(onDismiss: () -> Unit) {
                 Column {
                     Text("NexoDesk", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(
-                        "Versión 25.4 • Suite Ofimática",
+                        "Versión ${BuildConfig.VERSION_NAME} • Suite Ofimática",
                         style = MaterialTheme.typography.bodySmall,
                         color = NexoOrange
                     )
