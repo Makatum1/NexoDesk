@@ -193,12 +193,12 @@ import com.example.model.WriterTextStyle
 import com.example.ui.components.NexoDeskNotebookHeader
 import com.example.ui.components.NotebookbarRibbon
 import com.example.ui.components.OfficeColorToolbarButton
-import com.example.ui.components.OfficePainterToolbarButton
 import com.example.ui.components.OfficeSidebarPanel
 import com.example.ui.components.OfficeStatusBarWithZoom
 import com.example.ui.components.OfficeToolbarButton
 import com.example.ui.components.RibbonActionButton
 import com.example.ui.components.RibbonGroup
+import com.example.ui.components.RibbonPainterActionButton
 import com.example.ui.components.RibbonPillButton
 import com.example.ui.components.SidebarSectionHeader
 import com.example.ui.components.TextAiAssistantDialog
@@ -1136,6 +1136,14 @@ fun WriterEditorScreen(
                                     formatPainterStyle = if (formatPainterStyle == null) effectiveStyle else null
                                 }
                             )
+                            RibbonPainterActionButton(
+                                painter = painterResource(id = R.drawable.ic_eraser),
+                                label = "Borrar formato",
+                                contentDescription = "Borrar formato",
+                                accentColor = WriterBlue,
+                                testTag = "writer_clear_format_btn",
+                                onClick = { applyClearFormatting() }
+                            )
                         }
 
                         RibbonGroup("Fuente") {
@@ -1340,13 +1348,6 @@ fun WriterEditorScreen(
                                     }
                                 }
                             }
-                            OfficePainterToolbarButton(
-                                painter = painterResource(id = R.drawable.ic_eraser),
-                                contentDescription = "Borrar formato",
-                                accentColor = WriterBlue,
-                                testTag = "writer_clear_format_btn",
-                                onClick = { applyClearFormatting() }
-                            )
                         }
 
                         RibbonGroup("Párrafo") {

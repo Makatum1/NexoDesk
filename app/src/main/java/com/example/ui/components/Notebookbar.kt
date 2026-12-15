@@ -49,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -406,6 +407,64 @@ fun RibbonActionButton(
     testTag: String? = null,
     onClick: () -> Unit
 ) {
+    RibbonActionButtonShell(
+        label = label,
+        accentColor = accentColor,
+        active = active,
+        enabled = enabled,
+        testTag = testTag,
+        onClick = onClick
+    ) { tint ->
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+/**
+ * Variante de [RibbonActionButton] con icono [Painter] personalizado (p. ej. goma de borrar).
+ */
+@Composable
+fun RibbonPainterActionButton(
+    painter: Painter,
+    label: String,
+    accentColor: Color,
+    contentDescription: String = label,
+    active: Boolean = false,
+    enabled: Boolean = true,
+    testTag: String? = null,
+    onClick: () -> Unit
+) {
+    RibbonActionButtonShell(
+        label = label,
+        accentColor = accentColor,
+        active = active,
+        enabled = enabled,
+        testTag = testTag,
+        onClick = onClick
+    ) { tint ->
+        Icon(
+            painter = painter,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun RibbonActionButtonShell(
+    label: String,
+    accentColor: Color,
+    active: Boolean,
+    enabled: Boolean,
+    testTag: String?,
+    onClick: () -> Unit,
+    iconContent: @Composable (Color) -> Unit
+) {
     val bg = if (active) accentColor.copy(alpha = 0.15f) else Color.Transparent
     val tint = when {
         !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f)
@@ -423,12 +482,7 @@ fun RibbonActionButton(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(18.dp)
-        )
+        iconContent(tint)
         Spacer(Modifier.height(2.dp))
         Text(
             text = label,
