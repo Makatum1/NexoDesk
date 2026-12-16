@@ -96,18 +96,6 @@ enum class DocumentFormat(
         isOdf = false
     );
 
-    fun counterpartFormat(): DocumentFormat = when (this) {
-        ODT -> DOCX
-        DOCX -> ODT
-        TXT -> ODT
-        ODS -> XLSX
-        XLSX -> ODS
-        CSV -> XLSX
-        ODP -> PPTX
-        PPTX -> ODP
-        PDF -> DOCX
-    }
-
     companion object {
         fun defaultFormatFor(module: OfficeModule, useOdfByDefault: Boolean): DocumentFormat =
             if (useOdfByDefault) module.defaultOdfFormat else module.defaultMsFormat

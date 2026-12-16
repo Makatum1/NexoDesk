@@ -253,7 +253,7 @@ object CalcCodec {
                         val coord = currentCoord
                         if (coord != null) {
                             val raw = when {
-                                !formulaText.isNullOrBlank() -> "=${formulaText!!.removePrefix("=")}"
+                                !formulaText.isNullOrBlank() -> "=${formulaText.removePrefix("=")}"
                                 cellType == "s" -> {
                                     val idx = valueText?.toIntOrNull()
                                     if (idx != null && idx in sharedStrings.indices) sharedStrings[idx] else ""

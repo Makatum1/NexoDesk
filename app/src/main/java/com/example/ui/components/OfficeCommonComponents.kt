@@ -54,7 +54,6 @@ import com.example.ui.theme.CalcGreenContainer
 import com.example.ui.theme.ImpressAmber
 import com.example.ui.theme.ImpressAmberContainer
 import com.example.ui.theme.NexoOrange
-import com.example.ui.theme.PdfRed
 import com.example.ui.theme.WriterBlue
 import com.example.ui.theme.WriterBlueContainer
 
@@ -113,28 +112,6 @@ fun formatRelativeDateSpanish(timestamp: Long): String {
         minutes < 60 -> "Hace $minutes min"
         minutes < 24 * 60 -> "Hace ${minutes / 60} h"
         else -> EsFormat.formatShortDateTime(timestamp)
-    }
-}
-
-@Composable
-fun FormatBadge(
-    extension: String,
-    module: OfficeModule,
-    modifier: Modifier = Modifier
-) {
-    val color = if (extension.equals("pdf", ignoreCase = true)) PdfRed else modulePrimaryColor(module)
-    Surface(
-        modifier = modifier,
-        color = color.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(6.dp)
-    ) {
-        Text(
-            text = extension.uppercase(),
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-        )
     }
 }
 
