@@ -18,7 +18,10 @@ import com.example.engine.PdfConversionResult
 import com.example.engine.PdfErrorKind
 import com.example.engine.PdfImageExportFormat
 import com.example.engine.PdfInkAnnotation
+import com.example.engine.PdfPageSearchIndex
 import com.example.engine.PdfPageSpec
+import com.example.engine.PdfSearchEngine
+import com.example.engine.PdfSearchMatch
 import com.example.engine.PdfSignaturePlacement
 import com.example.engine.PdfSplitMode
 import com.example.engine.PdfTextStampAnnotation
@@ -118,6 +121,17 @@ data class PendingExport(
     val impressSnapshot: ImpressPresentation? = null
 )
 
+data class PdfViewerSearchState(
+    val isSearchActive: Boolean = false,
+    val searchQuery: String = "",
+    val isIndexingText: Boolean = false,
+    val hasIndexedDocument: Boolean = false,
+    val hasSearchableText: Boolean = true,
+    val extractionError: String? = null,
+    val matches: List<PdfSearchMatch> = emptyList(),
+    val currentMatchIndex: Int = 0
+)
+
 data class BrowserUiState(
     val documents: List<DocumentEntity> = emptyList(),
     val searchQuery: String = "",
@@ -167,6 +181,11 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
 
     private val _openRibbonMenuIndex = MutableStateFlow<Int?>(null)
     val openRibbonMenuIndex: StateFlow<Int?> = _openRibbonMenuIndex.asStateFlow()
+
+    private val _pdfSearchState = MutableStateFlow(PdfViewerSearchState())
+    val pdfSearchState: StateFlow<PdfViewerSearchState> = _pdfSearchState.asStateFlow()
+    private var cachedPdfSearchPages: List<PdfPageSearchIndex> = emptyList()
+    private var cachedPdfSearchFileKey: String = ""
 
     // Active Editor States + Undo/Redo stacks
     private val _writerDoc = MutableStateFlow<WriterDocument?>(null)
@@ -305,6 +324,98 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
                         WriterPaginator.paginate(doc)
                     }
                 }
+            }
+        }
+    }
+
+    fun openPdfSearch(pdfFile: File) {
+        _pdfSearchState.update { it.copy(isSearchActive = true) }
+        ensurePdfSearchIndexed(pdfFile, force = false)
+    }
+
+    fun closePdfSearch() {
+        _pdfSearchState.value = PdfViewerSearchState()
+    }
+
+    private fun resetPdfSearchCache() {
+        cachedPdfSearchPages = emptyList()
+        cachedPdfSearchFileKey = ""
+        _pdfSearchState.value = PdfViewerSearchState()
+    }
+
+    fun ensurePdfSearchIndexed(pdfFile: File, force: Boolean = false) {
+        val fileKey = "${pdfFile.absolutePath}|${pdfFile.length()}|${pdfFile.lastModified()}"
+        if (!force && fileKey == cachedPdfSearchFileKey && _pdfSearchState.value.hasIndexedDocument) {
+            val currentQ = _pdfSearchState.value.searchQuery
+            val recomputed = PdfSearchEngine.search(cachedPdfSearchPages, currentQ)
+            _pdfSearchState.update {
+                it.copy(
+                    isIndexingText = false,
+                    matches = recomputed,
+                    currentMatchIndex = if (recomputed.isEmpty()) 0 else it.currentMatchIndex.coerceIn(0, recomputed.lastIndex)
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _pdfSearchState.update { it.copy(isIndexingText = true, extractionError = null) }
+            val result = PdfSearchEngine.extractSearchIndex(getApplication(), pdfFile)
+            result.onSuccess { extracted ->
+                cachedPdfSearchPages = extracted.pages
+                cachedPdfSearchFileKey = fileKey
+                val currentQ = _pdfSearchState.value.searchQuery
+                val found = PdfSearchEngine.search(extracted.pages, currentQ)
+                _pdfSearchState.update {
+                    it.copy(
+                        isIndexingText = false,
+                        hasIndexedDocument = true,
+                        hasSearchableText = extracted.hasSearchableText,
+                        extractionError = null,
+                        matches = found,
+                        currentMatchIndex = 0
+                    )
+                }
+            }.onFailure { err ->
+                cachedPdfSearchPages = emptyList()
+                cachedPdfSearchFileKey = ""
+                _pdfSearchState.update {
+                    it.copy(
+                        isIndexingText = false,
+                        hasIndexedDocument = true,
+                        hasSearchableText = false,
+                        extractionError = err.localizedMessage ?: "No se pudo extraer texto del PDF.",
+                        matches = emptyList(),
+                        currentMatchIndex = 0
+                    )
+                }
+            }
+        }
+    }
+
+    fun setPdfSearchQuery(query: String) {
+        val matches = PdfSearchEngine.search(cachedPdfSearchPages, query)
+        _pdfSearchState.update {
+            it.copy(
+                searchQuery = query,
+                matches = matches,
+                currentMatchIndex = 0
+            )
+        }
+    }
+
+    fun nextPdfSearchMatch() {
+        _pdfSearchState.update { state ->
+            if (state.matches.isEmpty()) state
+            else state.copy(currentMatchIndex = (state.currentMatchIndex + 1) % state.matches.size)
+        }
+    }
+
+    fun previousPdfSearchMatch() {
+        _pdfSearchState.update { state ->
+            if (state.matches.isEmpty()) state
+            else {
+                val prev = (state.currentMatchIndex - 1 + state.matches.size) % state.matches.size
+                state.copy(currentMatchIndex = prev)
             }
         }
     }
@@ -460,6 +571,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
             _impressPresentation.value = null
             _hasUnsavedChanges.value = false
             clearUndoRedo()
+            resetPdfSearchCache()
         }
     }
 
@@ -471,6 +583,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         _impressPresentation.value = null
         _hasUnsavedChanges.value = false
         clearUndoRedo()
+        resetPdfSearchCache()
     }
 
     fun navigateToTemplates() {
@@ -497,6 +610,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         clearUndoRedo()
         _hasUnsavedChanges.value = false
         _openRibbonMenuIndex.value = null
+        resetPdfSearchCache()
         _activeScreen.value = ActiveScreen.PdfViewer(entity, startInAnnotateMode = true)
     }
 
@@ -898,6 +1012,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
             clearUndoRedo()
             _hasUnsavedChanges.value = false
             _openRibbonMenuIndex.value = null
+            resetPdfSearchCache()
             runCatching {
                 if (entity.format == DocumentFormat.PDF) {
                     _activeScreen.value = ActiveScreen.PdfViewer(entity)

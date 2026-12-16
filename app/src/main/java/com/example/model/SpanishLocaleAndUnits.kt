@@ -100,6 +100,10 @@ object EsFormat {
         return SimpleDateFormat("dd/MM/yyyy", spanishLocale).format(Date(timestampMs))
     }
 
+    fun formatShortDateTwoDigitYear(timestampMs: Long = System.currentTimeMillis()): String {
+        return SimpleDateFormat("dd/MM/yy", spanishLocale).format(Date(timestampMs))
+    }
+
     fun formatLongDate(timestampMs: Long = System.currentTimeMillis()): String {
         return SimpleDateFormat("d 'de' MMMM 'de' yyyy", spanishLocale).format(Date(timestampMs))
     }

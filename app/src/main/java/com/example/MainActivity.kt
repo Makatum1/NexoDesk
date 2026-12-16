@@ -139,6 +139,7 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
     val scanSaveProgressText by viewModel.scanSaveProgressText.collectAsStateWithLifecycle()
     val editorZoomPercent by viewModel.editorZoomPercent.collectAsStateWithLifecycle()
     val openRibbonMenuIndex by viewModel.openRibbonMenuIndex.collectAsStateWithLifecycle()
+    val pdfSearchState by viewModel.pdfSearchState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingPdfImportCallback by remember { mutableStateOf<((DocumentEntity) -> Unit)?>(null) }
@@ -577,6 +578,20 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     openMenuIndex = openRibbonMenuIndex,
                     onToggleMenu = viewModel::toggleRibbonMenu,
                     onCloseMenu = viewModel::closeRibbonMenu,
+                    pdfSearchState = pdfSearchState,
+                    onTogglePdfSearch = { active ->
+                        if (active) {
+                            viewModel.openPdfSearch(File(screen.entity.filePath))
+                        } else {
+                            viewModel.closePdfSearch()
+                        }
+                    },
+                    onPdfSearchQueryChange = viewModel::setPdfSearchQuery,
+                    onNextPdfSearchMatch = viewModel::nextPdfSearchMatch,
+                    onPreviousPdfSearchMatch = viewModel::previousPdfSearchMatch,
+                    onEnsurePdfSearchIndexed = { force ->
+                        viewModel.ensurePdfSearchIndexed(File(screen.entity.filePath), force)
+                    },
                     conversionState = pdfConversionState,
                     onBack = viewModel::navigateToBrowser,
                     onSwitchModule = viewModel::switchToModule,

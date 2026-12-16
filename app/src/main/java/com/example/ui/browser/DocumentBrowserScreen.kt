@@ -1,14 +1,18 @@
 package com.example.ui.browser
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,12 +21,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,6 +41,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
@@ -53,6 +60,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -99,6 +107,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -107,22 +116,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.DocumentEntity
+import com.example.engine.DocumentThumbnailEngine
 import com.example.model.DocumentFormat
+import com.example.model.EsFormat
 import com.example.model.OfficeModule
 import com.example.ui.components.AboutNexoDeskDialog
 import com.example.ui.components.CreateDocumentDialog
 import com.example.ui.components.DocumentDetailsDialog
 import com.example.ui.components.RenameDocumentDialog
+import com.example.ui.components.formatCompactGridFileSizeSpanish
 import com.example.ui.components.formatFileSizeSpanish
 import com.example.ui.components.formatRelativeDateSpanish
 import com.example.ui.components.moduleIcon
@@ -138,7 +154,7 @@ import com.example.viewmodel.DocumentFilter
 import com.example.viewmodel.DocumentSortOrder
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun DocumentBrowserScreen(
     uiState: BrowserUiState,
@@ -403,102 +419,142 @@ fun DocumentBrowserScreen(
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
-                    ),
-                    navigationIcon = {
-                        IconButton(
-                            onClick = { scope.launch { drawerState.open() } },
-                            modifier = Modifier.testTag("drawer_menu_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Menu,
-                                contentDescription = stringResource(R.string.cd_open_menu)
-                            )
-                        }
-                    },
-                    title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_nexodesk_logo),
-                                contentDescription = stringResource(R.string.cd_nexodesk_logo),
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(RoundedCornerShape(7.dp))
-                            )
-                            Column {
-                                Text(
-                                    text = "NexoDesk",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = uiState.filter.spanishLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                if (uiState.settings.isGridView) {
+                    GridPillTopBar(
+                        currentTitle = uiState.selectedFolder
+                            ?: if (uiState.filter == DocumentFilter.ALL) "Vista Previa" else uiState.filter.spanishLabel,
+                        currentFilter = uiState.filter,
+                        selectedFolder = uiState.selectedFolder,
+                        customFolders = uiState.settings.customFolders,
+                        currentSortOrder = uiState.sortOrder,
+                        showSearchBar = showSearchBar,
+                        onBack = {
+                            when {
+                                showSearchBar -> {
+                                    showSearchBar = false
+                                    onSearchChange("")
+                                }
+                                uiState.selectedFolder != null -> onFolderSelect(null)
+                                uiState.filter != DocumentFilter.ALL -> onFilterChange(DocumentFilter.ALL)
+                                else -> scope.launch { drawerState.open() }
                             }
-                        }
-                    },
-                    actions = {
-                        IconButton(
-                            onClick = {
-                                showSearchBar = !showSearchBar
-                                if (!showSearchBar) onSearchChange("")
-                            },
-                            modifier = Modifier.testTag("toggle_search_button")
-                        ) {
-                            Icon(
-                                imageVector = if (showSearchBar) Icons.Filled.Close else Icons.Filled.Search,
-                                contentDescription = "Buscar documentos"
-                            )
-                        }
-                        IconButton(
-                            onClick = onToggleGridView,
-                            modifier = Modifier.testTag("toggle_layout_button")
-                        ) {
-                            Icon(
-                                imageVector = if (uiState.settings.isGridView) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
-                                contentDescription = stringResource(R.string.cd_toggle_view)
-                            )
-                        }
-                        Box {
+                        },
+                        onSelectFilter = { f ->
+                            onFolderSelect(null)
+                            onFilterChange(f)
+                        },
+                        onSelectFolder = { folder -> onFolderSelect(folder) },
+                        onToggleGridView = onToggleGridView,
+                        onToggleSearch = {
+                            showSearchBar = !showSearchBar
+                            if (!showSearchBar) onSearchChange("")
+                        },
+                        onSortChange = onSortChange,
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onOpenTemplates = onOpenTemplates,
+                        onOpenFromDevice = onOpenFromDevice,
+                        onCreateFolder = { showCreateFolderDialog = true },
+                        onOpenSettings = onOpenSettings,
+                        onOpenAbout = { showAboutDialog = true }
+                    )
+                } else {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                        ),
+                        navigationIcon = {
                             IconButton(
-                                onClick = { showSortMenu = true },
-                                modifier = Modifier.testTag("sort_menu_button")
+                                onClick = { scope.launch { drawerState.open() } },
+                                modifier = Modifier.testTag("drawer_menu_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Sort,
-                                    contentDescription = stringResource(R.string.cd_sort_documents)
+                                    imageVector = Icons.Filled.Menu,
+                                    contentDescription = stringResource(R.string.cd_open_menu)
                                 )
                             }
-                            DropdownMenu(
-                                expanded = showSortMenu,
-                                onDismissRequest = { showSortMenu = false }
+                        },
+                        title = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                DocumentSortOrder.entries.forEach { order ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = order.spanishLabel,
-                                                fontWeight = if (uiState.sortOrder == order) FontWeight.Bold else FontWeight.Normal,
-                                                color = if (uiState.sortOrder == order) NexoOrange else MaterialTheme.colorScheme.onSurface
-                                            )
-                                        },
-                                        onClick = {
-                                            onSortChange(order)
-                                            showSortMenu = false
-                                        }
+                                Image(
+                                    painter = painterResource(id = R.drawable.ic_nexodesk_logo),
+                                    contentDescription = stringResource(R.string.cd_nexodesk_logo),
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                )
+                                Column {
+                                    Text(
+                                        text = "NexoDesk",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = uiState.filter.spanishLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
+                        },
+                        actions = {
+                            IconButton(
+                                onClick = {
+                                    showSearchBar = !showSearchBar
+                                    if (!showSearchBar) onSearchChange("")
+                                },
+                                modifier = Modifier.testTag("toggle_search_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (showSearchBar) Icons.Filled.Close else Icons.Filled.Search,
+                                    contentDescription = "Buscar documentos"
+                                )
+                            }
+                            IconButton(
+                                onClick = onToggleGridView,
+                                modifier = Modifier.testTag("toggle_layout_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.GridView,
+                                    contentDescription = stringResource(R.string.cd_toggle_view)
+                                )
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { showSortMenu = true },
+                                    modifier = Modifier.testTag("sort_menu_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Sort,
+                                        contentDescription = stringResource(R.string.cd_sort_documents)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showSortMenu,
+                                    onDismissRequest = { showSortMenu = false }
+                                ) {
+                                    DocumentSortOrder.entries.forEach { order ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = order.spanishLabel,
+                                                    fontWeight = if (uiState.sortOrder == order) FontWeight.Bold else FontWeight.Normal,
+                                                    color = if (uiState.sortOrder == order) NexoOrange else MaterialTheme.colorScheme.onSurface
+                                                )
+                                            },
+                                            onClick = {
+                                                onSortChange(order)
+                                                showSortMenu = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
-                    }
-                )
+                    )
+                }
             },
             floatingActionButton = {
                 Column(
@@ -624,63 +680,65 @@ fun DocumentBrowserScreen(
                         )
                     }
 
-                    // Barra rápida de accesos por módulo y filtros
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val chips = listOf(
-                            DocumentFilter.ALL,
-                            DocumentFilter.WRITER,
-                            DocumentFilter.CALC,
-                            DocumentFilter.IMPRESS,
-                            DocumentFilter.PDF,
-                            DocumentFilter.FAVORITES
-                        )
-                        chips.forEach { chip ->
-                            val selected = uiState.filter == chip
-                            val chipAccent = when (chip) {
-                                DocumentFilter.WRITER -> WriterBlue
-                                DocumentFilter.CALC -> CalcGreen
-                                DocumentFilter.IMPRESS -> ImpressAmber
-                                DocumentFilter.PDF -> PdfRed
-                                else -> NexoOrange
-                            }
-                            FilterChip(
-                                selected = selected,
-                                onClick = { onFilterChange(chip) },
-                                leadingIcon = if (chip == DocumentFilter.PDF) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Filled.PictureAsPdf,
-                                            contentDescription = null,
-                                            tint = if (selected) PdfRed else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                } else null,
-                                label = { Text(chip.spanishLabel) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = chipAccent.copy(alpha = 0.16f),
-                                    selectedLabelColor = chipAccent
-                                ),
-                                modifier = Modifier.testTag("filter_chip_${chip.name.lowercase()}")
+                    if (!uiState.settings.isGridView) {
+                        // Barra rápida de accesos por módulo y filtros (modo listado)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val chips = listOf(
+                                DocumentFilter.ALL,
+                                DocumentFilter.WRITER,
+                                DocumentFilter.CALC,
+                                DocumentFilter.IMPRESS,
+                                DocumentFilter.PDF,
+                                DocumentFilter.FAVORITES
                             )
+                            chips.forEach { chip ->
+                                val selected = uiState.filter == chip
+                                val chipAccent = when (chip) {
+                                    DocumentFilter.WRITER -> WriterBlue
+                                    DocumentFilter.CALC -> CalcGreen
+                                    DocumentFilter.IMPRESS -> ImpressAmber
+                                    DocumentFilter.PDF -> PdfRed
+                                    else -> NexoOrange
+                                }
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onFilterChange(chip) },
+                                    leadingIcon = if (chip == DocumentFilter.PDF) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Filled.PictureAsPdf,
+                                                contentDescription = null,
+                                                tint = if (selected) PdfRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    } else null,
+                                    label = { Text(chip.spanishLabel) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = chipAccent.copy(alpha = 0.16f),
+                                        selectedLabelColor = chipAccent
+                                    ),
+                                    modifier = Modifier.testTag("filter_chip_${chip.name.lowercase()}")
+                                )
+                            }
                         }
-                    }
 
-                    // Atajos de creación rápida estilo suite ofimática
-                    QuickActionsStrip(
-                        onNewWriter = { createModuleDialog = OfficeModule.WRITER },
-                        onNewCalc = { createModuleDialog = OfficeModule.CALC },
-                        onNewImpress = { createModuleDialog = OfficeModule.IMPRESS },
-                        onScanner = onOpenScanner,
-                        onPdfTools = { onOpenPdfTools(null) },
-                        onTemplates = onOpenTemplates
-                    )
+                        // Atajos de creación rápida estilo suite ofimática (modo listado)
+                        QuickActionsStrip(
+                            onNewWriter = { createModuleDialog = OfficeModule.WRITER },
+                            onNewCalc = { createModuleDialog = OfficeModule.CALC },
+                            onNewImpress = { createModuleDialog = OfficeModule.IMPRESS },
+                            onScanner = onOpenScanner,
+                            onPdfTools = { onOpenPdfTools(null) },
+                            onTemplates = onOpenTemplates
+                        )
+                    }
 
                     if (uiState.filter == DocumentFilter.TRASH) {
                         Surface(
@@ -753,16 +811,18 @@ fun DocumentBrowserScreen(
                         )
                     } else if (uiState.settings.isGridView) {
                         LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = 164.dp),
+                            columns = GridCells.Fixed(3),
                             contentPadding = PaddingValues(
-                                start = 16.dp,
-                                end = 16.dp,
-                                top = 8.dp,
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 10.dp,
                                 bottom = 96.dp
                             ),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.fillMaxSize()
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("documents_grid_3col")
                         ) {
                             items(uiState.documents, key = { it.id }) { doc ->
                                 DocumentGridCard(
@@ -1192,6 +1252,245 @@ private fun SpeedDialActionPill(
 }
 
 @Composable
+private fun GridPillTopBar(
+    currentTitle: String,
+    currentFilter: DocumentFilter,
+    selectedFolder: String?,
+    customFolders: List<String>,
+    currentSortOrder: DocumentSortOrder,
+    showSearchBar: Boolean,
+    onBack: () -> Unit,
+    onSelectFilter: (DocumentFilter) -> Unit,
+    onSelectFolder: (String) -> Unit,
+    onToggleGridView: () -> Unit,
+    onToggleSearch: () -> Unit,
+    onSortChange: (DocumentSortOrder) -> Unit,
+    onOpenDrawer: () -> Unit,
+    onOpenTemplates: () -> Unit,
+    onOpenFromDevice: () -> Unit,
+    onCreateFolder: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenAbout: () -> Unit
+) {
+    var locationMenuExpanded by remember { mutableStateOf(false) }
+    var moreMenuExpanded by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .statusBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("grid_pill_top_bar"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                onClick = onBack,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 1.dp,
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("grid_pill_back_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.cd_open_menu),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Box {
+                Surface(
+                    onClick = { locationMenuExpanded = true },
+                    shape = RoundedCornerShape(50),
+                    color = Color.Transparent,
+                    modifier = Modifier.testTag("grid_location_dropdown_btn")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = currentTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowDown,
+                            contentDescription = "Cambiar vista o carpeta",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = locationMenuExpanded,
+                    onDismissRequest = { locationMenuExpanded = false }
+                ) {
+                    DocumentFilter.entries.forEach { filterItem ->
+                        val label = if (filterItem == DocumentFilter.ALL) "Vista Previa" else filterItem.spanishLabel
+                        val isSelected = selectedFolder == null && currentFilter == filterItem
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = label,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isSelected) NexoOrange else MaterialTheme.colorScheme.onSurface
+                                )
+                            },
+                            onClick = {
+                                locationMenuExpanded = false
+                                onSelectFilter(filterItem)
+                            }
+                        )
+                    }
+                    if (customFolders.isNotEmpty()) {
+                        HorizontalDivider()
+                        customFolders.forEach { folder ->
+                            val isSelected = selectedFolder.equals(folder, ignoreCase = true)
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = folder,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isSelected) NexoOrange else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Folder, contentDescription = null, tint = NexoOrange)
+                                },
+                                onClick = {
+                                    locationMenuExpanded = false
+                                    onSelectFolder(folder)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 1.dp,
+            modifier = Modifier.testTag("grid_actions_pill")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+            ) {
+                IconButton(
+                    onClick = onToggleGridView,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .testTag("toggle_layout_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ViewList,
+                        contentDescription = stringResource(R.string.cd_toggle_view),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Box {
+                    IconButton(
+                        onClick = { moreMenuExpanded = true },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("grid_pill_more_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = "Más opciones",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = moreMenuExpanded,
+                        onDismissRequest = { moreMenuExpanded = false }
+                    ) {
+                        DocumentSortOrder.entries.forEach { order ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Ordenar: ${order.spanishLabel}",
+                                        fontWeight = if (currentSortOrder == order) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (currentSortOrder == order) NexoOrange else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null) },
+                                onClick = {
+                                    moreMenuExpanded = false
+                                    onSortChange(order)
+                                }
+                            )
+                        }
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Carpetas y menú") },
+                            leadingIcon = { Icon(Icons.Filled.Menu, contentDescription = null) },
+                            onClick = { moreMenuExpanded = false; onOpenDrawer() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Nueva carpeta") },
+                            leadingIcon = { Icon(Icons.Filled.CreateNewFolder, contentDescription = null) },
+                            onClick = { moreMenuExpanded = false; onCreateFolder() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Plantillas") },
+                            leadingIcon = { Icon(Icons.Filled.Style, contentDescription = null) },
+                            onClick = { moreMenuExpanded = false; onOpenTemplates() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Abrir del dispositivo") },
+                            leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null) },
+                            onClick = { moreMenuExpanded = false; onOpenFromDevice() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Ajustes") },
+                            leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                            onClick = { moreMenuExpanded = false; onOpenSettings() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Acerca de NexoDesk") },
+                            leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
+                            onClick = { moreMenuExpanded = false; onOpenAbout() }
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onToggleSearch,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .testTag("toggle_search_button")
+                ) {
+                    Icon(
+                        imageVector = if (showSearchBar) Icons.Filled.Close else Icons.Filled.Search,
+                        contentDescription = "Buscar documentos",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 private fun DocumentGridCard(
     doc: DocumentEntity,
     onClick: () -> Unit,
@@ -1210,126 +1509,112 @@ private fun DocumentGridCard(
     onDetails: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
     val isPdf = doc.format == DocumentFormat.PDF
-    val accent = if (isPdf) PdfRed else modulePrimaryColor(doc.module)
+    val thumbnailBitmap by produceState<Bitmap?>(
+        initialValue = null,
+        doc.id,
+        doc.lastModified,
+        doc.sizeBytes,
+        doc.formatExtension,
+        doc.title
+    ) {
+        value = DocumentThumbnailEngine.loadThumbnail(context, doc)
+    }
 
-    Card(
-        onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = { menuOpen = true }
+            )
+            .padding(vertical = 2.dp)
             .testTag("doc_card_${doc.id}")
     ) {
-        Column {
-            // Vista previa miniatura estilizada del documento
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(104.dp)
-                    .background(accent.copy(alpha = 0.08f))
-                    .padding(10.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    shadowElevation = 1.dp,
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.75f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), RoundedCornerShape(8.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            val bmp = thumbnailBitmap
+            if (bmp != null && !bmp.isRecycled) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = doc.title,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.55f)
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(accent)
-                        )
-                        Text(
-                            text = doc.previewSnippet.ifBlank { doc.module.spanishName },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = onToggleFavorite,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(34.dp)
-                ) {
-                    Icon(
-                        imageVector = if (doc.isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
-                        contentDescription = if (doc.isFavorite) "Quitar de favoritos" else "Añadir a favoritos",
-                        tint = if (doc.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+                )
+            } else {
                 Icon(
                     imageVector = if (isPdf) Icons.Filled.PictureAsPdf else moduleIcon(doc.module),
                     contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(20.dp)
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.size(28.dp)
                 )
-                Spacer(Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = doc.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${formatRelativeDateSpanish(doc.lastModified)} • ${formatFileSizeSpanish(doc.sizeBytes)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Box {
-                    IconButton(onClick = { menuOpen = true }) {
-                        Icon(
-                            imageVector = Icons.Filled.MoreVert,
-                            contentDescription = "Más opciones de ${doc.title}",
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    DocumentOverflowMenu(
-                        expanded = menuOpen,
-                        doc = doc,
-                        onDismiss = { menuOpen = false },
-                        onRename = onRename,
-                        onDuplicate = onDuplicate,
-                        onExportPdfToDocx = onExportPdfToDocx,
-                        onOpenPdfTools = onOpenPdfTools,
-                        onOpenPdfOrganizer = onOpenPdfOrganizer,
-                        onOpenPdfAnnotate = onOpenPdfAnnotate,
-                        onExportFile = onExportFile,
-                        onExportPdf = onExportPdf,
-                        onShare = onShare,
-                        onMoveToFolder = onMoveToFolder,
-                        onRestoreFromTrash = onRestoreFromTrash,
-                        onDetails = onDetails,
-                        onDelete = onDelete
-                    )
-                }
             }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        Text(
+            text = doc.title,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp)
+        )
+
+        Spacer(Modifier.height(2.dp))
+
+        Text(
+            text = EsFormat.formatShortDateTwoDigitYear(doc.lastModified),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        Text(
+            text = formatCompactGridFileSizeSpanish(doc.sizeBytes),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        Box(modifier = Modifier.size(0.dp)) {
+            DocumentOverflowMenu(
+                expanded = menuOpen,
+                doc = doc,
+                onDismiss = { menuOpen = false },
+                onRename = onRename,
+                onDuplicate = onDuplicate,
+                onExportPdfToDocx = onExportPdfToDocx,
+                onOpenPdfTools = onOpenPdfTools,
+                onOpenPdfOrganizer = onOpenPdfOrganizer,
+                onOpenPdfAnnotate = onOpenPdfAnnotate,
+                onExportFile = onExportFile,
+                onExportPdf = onExportPdf,
+                onShare = onShare,
+                onMoveToFolder = onMoveToFolder,
+                onRestoreFromTrash = onRestoreFromTrash,
+                onDetails = onDetails,
+                onDelete = onDelete
+            )
         }
     }
 }

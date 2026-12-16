@@ -1,12 +1,24 @@
 package com.example
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import com.example.data.DocumentViewMode
 import com.example.data.UserSettings
 import com.example.engine.CalcSheetOperations
 import com.example.engine.FormulaEngine
 import com.example.engine.PaginatedPageElement
+import com.example.engine.PdfNormalizedRect
+import com.example.engine.PdfSearchEngine
 import com.example.engine.WriterPaginator
 import com.example.engine.WriterTextAndTableEngine
+import com.example.ui.components.formatCompactGridFileSizeSpanish
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import kotlinx.coroutines.runBlocking
+import java.io.File
 import com.example.model.CalcCell
 import com.example.model.CalcSheet
 import com.example.model.CellCoord
@@ -247,5 +259,104 @@ class NexoDeskRequirementsTest {
         assertFalse(CalcSheetOperations.analyzeDeleteColumn(singleCellSheet, 0).canDelete)
         assertNull(CalcSheetOperations.deleteRow(singleCellSheet, 0, 0))
         assertNull(CalcSheetOperations.deleteColumn(singleCellSheet, 0, 0))
+    }
+
+    @Test
+    fun `grid compact metadata uses DD MM yy date and spanish decimal sizes`() {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("Europe/Madrid"), EsFormat.spanishLocale).apply {
+            set(2026, Calendar.NOVEMBER, 18, 9, 15, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        assertEquals("18/11/26", EsFormat.formatShortDateTwoDigitYear(cal.timeInMillis))
+        assertEquals("18/11/2026", EsFormat.formatShortDate(cal.timeInMillis))
+
+        assertEquals("10,1 MB", formatCompactGridFileSizeSpanish((10.1 * 1024 * 1024).toLong()))
+        assertEquals("2,2 MB", formatCompactGridFileSizeSpanish((2.2 * 1024 * 1024).toLong()))
+        assertEquals("500 KB", formatCompactGridFileSizeSpanish(500L * 1024L))
+    }
+
+    @Test
+    fun `pdf search engine normalizes accents and case finds all occurrences merges rects and extracts from pdf`() = runBlocking {
+        // 1. Prueba unitaria pura de normalización de tildes/mayúsculas, saltos de línea y rotación de coordenadas
+        val rawPage0 = "El camión azul pasó\njunto al CAMION verde y camión final."
+        val boxes0 = rawPage0.mapIndexed { idx, ch ->
+            if (ch.isWhitespace()) null
+            else {
+                val col = (idx % 20)
+                val row = idx / 20
+                PdfNormalizedRect(
+                    left = (0.05f + col * 0.03f).coerceIn(0f, 0.95f),
+                    top = (0.10f + row * 0.06f).coerceIn(0f, 0.90f),
+                    right = (0.075f + col * 0.03f).coerceIn(0f, 0.98f),
+                    bottom = (0.14f + row * 0.06f).coerceIn(0f, 0.95f)
+                )
+            }
+        }
+        val pageIdx0 = PdfSearchEngine.buildPageIndexFromText(0, rawPage0, boxes0)
+        val allMatches = PdfSearchEngine.search(listOf(pageIdx0), "  camion  ")
+        assertEquals(3, allMatches.size)
+        assertTrue(allMatches.all { it.rects.isNotEmpty() && it.pageIndex == 0 })
+
+        val crossLineMatches = PdfSearchEngine.search(listOf(pageIdx0), "paso junto")
+        assertEquals(1, crossLineMatches.size)
+        assertTrue(crossLineMatches.first().rects.size >= 2)
+
+        val r0 = PdfNormalizedRect(0.12f, 0.25f, 0.42f, 0.31f)
+        val r360 = r0.rotatedClockwise(90).rotatedClockwise(90).rotatedClockwise(90).rotatedClockwise(90)
+        assertEquals(r0.left, r360.left, 1e-4f)
+        assertEquals(r0.top, r360.top, 1e-4f)
+        assertEquals(r0.right, r360.right, 1e-4f)
+        assertEquals(r0.bottom, r360.bottom, 1e-4f)
+
+        // 2. Prueba real con PDFBox: múltiples coincidencias en varias páginas y PDF escaneado sin texto
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        PDFBoxResourceLoader.init(context)
+
+        val textPdf = File.createTempFile("search_real_", ".pdf", context.cacheDir)
+        val scannedPdf = File.createTempFile("search_scanned_", ".pdf", context.cacheDir)
+        try {
+            PDDocument().use { doc ->
+                val p1 = PDPage()
+                doc.addPage(p1)
+                PDPageContentStream(doc, p1).use { cs ->
+                    cs.beginText()
+                    cs.setFont(PDType1Font.HELVETICA, 12f)
+                    cs.newLineAtOffset(72f, 700f)
+                    cs.showText("Primer camion en pagina uno y segundo CAMION aqui.")
+                    cs.endText()
+                }
+                val p2 = PDPage()
+                doc.addPage(p2)
+                PDPageContentStream(doc, p2).use { cs ->
+                    cs.beginText()
+                    cs.setFont(PDType1Font.HELVETICA, 12f)
+                    cs.newLineAtOffset(72f, 650f)
+                    cs.showText("Tercera aparicion de camion en pagina dos.")
+                    cs.endText()
+                }
+                doc.save(textPdf)
+            }
+
+            val indexRes = PdfSearchEngine.extractSearchIndex(context, textPdf).getOrThrow()
+            assertTrue(indexRes.hasSearchableText)
+            val realMatches = PdfSearchEngine.search(indexRes.pages, "camión")
+            assertEquals(3, realMatches.size)
+            assertEquals(0, realMatches[0].pageIndex)
+            assertEquals(0, realMatches[1].pageIndex)
+            assertEquals(1, realMatches[2].pageIndex)
+            assertTrue(realMatches.all { it.rects.isNotEmpty() })
+
+            // PDF sin texto buscable (página en blanco / solo gráfico)
+            PDDocument().use { doc ->
+                doc.addPage(PDPage())
+                doc.save(scannedPdf)
+            }
+            val emptyRes = PdfSearchEngine.extractSearchIndex(context, scannedPdf).getOrThrow()
+            assertFalse(emptyRes.hasSearchableText)
+            assertTrue(PdfSearchEngine.search(emptyRes.pages, "camion").isEmpty())
+        } finally {
+            textPdf.delete()
+            scannedPdf.delete()
+        }
     }
 }

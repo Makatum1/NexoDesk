@@ -3,6 +3,7 @@ package com.example.ui.editors
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.activity.compose.BackHandler
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.automirrored.filled.CallMerge
 import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -119,6 +121,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -150,6 +154,8 @@ import com.example.engine.PdfCompressionLevel
 import com.example.engine.PdfErrorKind
 import com.example.engine.PdfImageExportFormat
 import com.example.engine.PdfInkAnnotation
+import com.example.engine.PdfNormalizedRect
+import com.example.engine.PdfSearchMatch
 import com.example.engine.PdfSignaturePlacement
 import com.example.engine.PdfSplitMode
 import com.example.engine.PdfTextStampAnnotation
@@ -187,6 +193,7 @@ import com.example.ui.theme.ImpressAmber
 import com.example.ui.theme.PdfRed
 import com.example.ui.theme.WriterBlue
 import com.example.viewmodel.PdfConversionUiState
+import com.example.viewmodel.PdfViewerSearchState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -220,11 +227,6 @@ private val NIGHT_INVERT_COLOR_MATRIX = ColorMatrix(
     )
 )
 
-private data class PdfSearchMatch(
-    val pageIndex: Int,
-    val snippet: String
-)
-
 private data class PdfDocumentHandle(
     val pfd: ParcelFileDescriptor,
     val renderer: PdfRenderer,
@@ -249,6 +251,12 @@ fun PdfViewerScreen(
     openMenuIndex: Int? = null,
     onToggleMenu: (Int) -> Unit = {},
     onCloseMenu: () -> Unit = {},
+    pdfSearchState: PdfViewerSearchState = PdfViewerSearchState(),
+    onTogglePdfSearch: (Boolean) -> Unit = {},
+    onPdfSearchQueryChange: (String) -> Unit = {},
+    onNextPdfSearchMatch: () -> Unit = {},
+    onPreviousPdfSearchMatch: () -> Unit = {},
+    onEnsurePdfSearchIndexed: (Boolean) -> Unit = {},
     conversionState: PdfConversionUiState,
     onBack: () -> Unit,
     onSwitchModule: (OfficeModule) -> Unit,
@@ -291,7 +299,11 @@ fun PdfViewerScreen(
     onShare: () -> Unit
 ) {
     BackHandler {
-        if (openMenuIndex != null) onCloseMenu() else onBack()
+        when {
+            openMenuIndex != null -> onCloseMenu()
+            pdfSearchState.isSearchActive -> onTogglePdfSearch(false)
+            else -> onBack()
+        }
     }
 
     val context = LocalContext.current
@@ -300,6 +312,7 @@ fun PdfViewerScreen(
     val ttsController = rememberNexoDeskTtsController()
 
     var orientation by remember { mutableStateOf(PdfViewOrientation.VERTICAL) }
+    var pageRotationDegrees by remember(entity.id) { mutableIntStateOf(0) }
     var nightReadingMode by remember { mutableStateOf(false) }
     var isPinchingZoom by remember { mutableStateOf(false) }
     var showZoomHud by remember { mutableStateOf(false) }
@@ -375,21 +388,14 @@ fun PdfViewerScreen(
     var loadError by remember { mutableStateOf<String?>(null) }
     var isLoadingPdf by remember { mutableStateOf(true) }
 
-    // Estado de búsqueda dentro del PDF
-    var showSearchBar by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-    var pageTexts by remember { mutableStateOf<List<String>?>(null) }
-    var isIndexingText by remember { mutableStateOf(false) }
-    var currentMatchCursor by remember { mutableIntStateOf(0) }
-
     val verticalListState = rememberLazyListState()
     val horizontalListState = rememberLazyListState()
+    val verticalHorizScroll = rememberScrollState()
 
     // Abrir PdfRenderer en Dispatchers.IO y cerrarlo automáticamente al salir
     LaunchedEffect(pdfFile.absolutePath, entity.lastModified, reloadNonce) {
         isLoadingPdf = true
         loadError = null
-        pageTexts = null
         pdfHandle?.closeQuietly()
         pdfHandle = null
 
@@ -438,59 +444,10 @@ fun PdfViewerScreen(
         }
     }
 
-    // Extraer texto por página bajo demanda cuando el usuario abre el buscador
-    LaunchedEffect(showSearchBar, pdfFile.absolutePath) {
-        if (showSearchBar && pageTexts == null && !isIndexingText) {
-            isIndexingText = true
-            val res = PdfToDocxConverter.extractPageTexts(context, pdfFile)
-            pageTexts = res.getOrNull() ?: emptyList()
-            isIndexingText = false
-        }
-    }
-
-    val searchMatches = remember(searchQuery, pageTexts) {
-        val q = searchQuery.trim()
-        val texts = pageTexts
-        if (q.length < 2 || texts.isNullOrEmpty()) {
-            emptyList()
-        } else {
-            val found = mutableListOf<PdfSearchMatch>()
-            texts.forEachIndexed { pageIdx, content ->
-                val matchIdx = content.indexOf(q, ignoreCase = true)
-                if (matchIdx >= 0) {
-                    val start = (matchIdx - 24).coerceAtLeast(0)
-                    val end = (matchIdx + q.length + 36).coerceAtMost(content.length)
-                    val snippet = content.substring(start, end).replace('\n', ' ').trim()
-                    found.add(PdfSearchMatch(pageIndex = pageIdx, snippet = snippet))
-                }
-            }
-            found
-        }
-    }
-
-    LaunchedEffect(searchMatches) {
-        currentMatchCursor = 0
-        val first = searchMatches.firstOrNull()
-        if (first != null) {
-            if (orientation == PdfViewOrientation.VERTICAL) {
-                verticalListState.animateScrollToItem(first.pageIndex)
-            } else {
-                horizontalListState.animateScrollToItem(first.pageIndex)
-            }
-        }
-    }
-
-    fun jumpToMatch(index: Int) {
-        if (searchMatches.isEmpty()) return
-        val wrapped = ((index % searchMatches.size) + searchMatches.size) % searchMatches.size
-        currentMatchCursor = wrapped
-        val targetPage = searchMatches[wrapped].pageIndex
-        scope.launch {
-            if (orientation == PdfViewOrientation.VERTICAL) {
-                verticalListState.animateScrollToItem(targetPage)
-            } else {
-                horizontalListState.animateScrollToItem(targetPage)
-            }
+    // Re-indexar automáticamente cuando se abre el buscador o cambia el archivo tras OCR/organizar
+    LaunchedEffect(pdfSearchState.isSearchActive, pdfFile.absolutePath, entity.lastModified, reloadNonce) {
+        if (pdfSearchState.isSearchActive) {
+            onEnsurePdfSearchIndexed(reloadNonce > 0)
         }
     }
 
@@ -603,9 +560,12 @@ fun PdfViewerScreen(
                         icon = Icons.Filled.Search,
                         contentDescription = "Buscar en PDF",
                         accentColor = PdfRed,
-                        active = showSearchBar,
+                        active = pdfSearchState.isSearchActive,
                         testTag = "pdf_search_toggle_btn",
-                        onClick = { onCloseMenu(); showSearchBar = !showSearchBar }
+                        onClick = {
+                            onCloseMenu()
+                            onTogglePdfSearch(!pdfSearchState.isSearchActive)
+                        }
                     )
 
                     // Menú rápido "Ver" (Vertical / Horizontal)
@@ -653,6 +613,14 @@ fun PdfViewerScreen(
                                 }
                             )
                             HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Rotar páginas 90°") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.RotateRight, null) },
+                                onClick = {
+                                    pageRotationDegrees = (pageRotationDegrees + 90) % 360
+                                    showViewMenu = false
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text("Modo lectura nocturna") },
                                 leadingIcon = { Icon(Icons.Filled.NightlightRound, null) },
@@ -988,14 +956,22 @@ fun PdfViewerScreen(
                             testTag = "pdf_orientation_horizontal_btn",
                             onClick = { orientation = PdfViewOrientation.HORIZONTAL }
                         )
+                        RibbonActionButton(
+                            icon = Icons.AutoMirrored.Filled.RotateRight,
+                            label = "Rotar 90°",
+                            accentColor = PdfRed,
+                            active = pageRotationDegrees != 0,
+                            testTag = "pdf_rotate_page_btn",
+                            onClick = { pageRotationDegrees = (pageRotationDegrees + 90) % 360 }
+                        )
                     }
                     RibbonGroup("Búsqueda y Lectura") {
                         RibbonActionButton(
                             icon = Icons.Filled.Search,
                             label = "Buscar",
                             accentColor = PdfRed,
-                            active = showSearchBar,
-                            onClick = { showSearchBar = !showSearchBar }
+                            active = pdfSearchState.isSearchActive,
+                            onClick = { onTogglePdfSearch(!pdfSearchState.isSearchActive) }
                         )
                         RibbonActionButton(
                             icon = Icons.Filled.NightlightRound,
@@ -1244,7 +1220,9 @@ fun PdfViewerScreen(
         }
 
         // 3. Barra de búsqueda dentro del PDF
-        AnimatedVisibility(visible = showSearchBar) {
+        AnimatedVisibility(visible = pdfSearchState.isSearchActive) {
+            val matches = pdfSearchState.matches
+            val safeCursor = if (matches.isEmpty()) 0 else pdfSearchState.currentMatchIndex.coerceIn(0, matches.lastIndex)
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 modifier = Modifier.fillMaxWidth()
@@ -1258,14 +1236,14 @@ fun PdfViewerScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
+                            value = pdfSearchState.searchQuery,
+                            onValueChange = onPdfSearchQueryChange,
                             placeholder = { Text("Buscar texto en el PDF…") },
                             singleLine = true,
                             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                             trailingIcon = {
-                                if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = { searchQuery = "" }) {
+                                if (pdfSearchState.searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { onPdfSearchQueryChange("") }) {
                                         Icon(Icons.Filled.Close, contentDescription = "Limpiar búsqueda")
                                     }
                                 }
@@ -1275,45 +1253,91 @@ fun PdfViewerScreen(
                                 .weight(1f)
                                 .testTag("pdf_search_input")
                         )
-                        if (isIndexingText) {
+                        if (pdfSearchState.isIndexingText) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(22.dp),
                                 strokeWidth = 2.dp,
                                 color = PdfRed
                             )
-                        } else if (searchQuery.trim().length >= 2) {
+                        } else if (pdfSearchState.searchQuery.trim().isNotEmpty()) {
                             Text(
-                                text = if (searchMatches.isEmpty()) "0" else "${currentMatchCursor + 1}/${searchMatches.size}",
+                                text = if (matches.isEmpty()) "0 de 0" else "${safeCursor + 1} de ${matches.size}",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = if (searchMatches.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else PdfRed
+                                color = if (matches.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else PdfRed,
+                                modifier = Modifier.testTag("pdf_search_counter")
                             )
                             IconButton(
-                                onClick = { jumpToMatch(currentMatchCursor - 1) },
-                                enabled = searchMatches.isNotEmpty(),
-                                modifier = Modifier.size(34.dp)
+                                onClick = onPreviousPdfSearchMatch,
+                                enabled = matches.isNotEmpty(),
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .testTag("pdf_search_prev_btn")
                             ) {
                                 Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Coincidencia anterior")
                             }
                             IconButton(
-                                onClick = { jumpToMatch(currentMatchCursor + 1) },
-                                enabled = searchMatches.isNotEmpty(),
-                                modifier = Modifier.size(34.dp)
+                                onClick = onNextPdfSearchMatch,
+                                enabled = matches.isNotEmpty(),
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .testTag("pdf_search_next_btn")
                             ) {
                                 Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Siguiente coincidencia")
                             }
                         }
+                        IconButton(
+                            onClick = { onTogglePdfSearch(false) },
+                            modifier = Modifier
+                                .size(34.dp)
+                                .testTag("pdf_search_close_btn")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Cerrar buscador")
+                        }
                     }
-                    if (searchMatches.isNotEmpty()) {
-                        val activeMatch = searchMatches[currentMatchCursor.coerceIn(0, searchMatches.lastIndex)]
-                        Text(
-                            text = "Pág. ${activeMatch.pageIndex + 1}: «…${activeMatch.snippet}…»",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 6.dp)
-                        )
+
+                    when {
+                        pdfSearchState.extractionError != null -> {
+                            Text(
+                                text = pdfSearchState.extractionError,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PdfRed,
+                                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 6.dp)
+                            )
+                        }
+                        !pdfSearchState.isIndexingText && pdfSearchState.hasIndexedDocument && !pdfSearchState.hasSearchableText -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "PDF escaneado sin capa de texto buscable.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = { showSearchableOcrDialog = true },
+                                    modifier = Modifier.testTag("pdf_search_offer_ocr_btn")
+                                ) {
+                                    Text("Aplicar OCR", color = PdfRed, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        matches.isNotEmpty() -> {
+                            val activeMatch = matches[safeCursor]
+                            Text(
+                                text = "Pág. ${activeMatch.pageIndex + 1}: «…${activeMatch.snippet}…»",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 6.dp)
+                            )
+                        }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
@@ -1334,10 +1358,52 @@ fun PdfViewerScreen(
                 )
         ) {
             val availableWidth = maxWidth
+            val density = LocalDensity.current
             val zoomScale = zoomPercent / 100f
             val targetPageWidth: Dp = ((availableWidth.value - 24f).coerceAtLeast(240f) * zoomScale)
                 .coerceIn(180f, 1800f)
                 .dp
+
+            LaunchedEffect(
+                pdfSearchState.isSearchActive,
+                pdfSearchState.matches,
+                pdfSearchState.currentMatchIndex,
+                orientation,
+                targetPageWidth,
+                pageRotationDegrees
+            ) {
+                val matches = pdfSearchState.matches
+                if (!pdfSearchState.isSearchActive || matches.isEmpty()) return@LaunchedEffect
+                val active = matches[pdfSearchState.currentMatchIndex.coerceIn(0, matches.lastIndex)]
+                val rotatedAnchor = PdfNormalizedRect(
+                    active.anchorXFraction,
+                    active.anchorYFraction,
+                    active.anchorXFraction,
+                    active.anchorYFraction
+                ).rotatedClockwise(pageRotationDegrees)
+
+                if (orientation == PdfViewOrientation.VERTICAL) {
+                    val visibleItem = verticalListState.layoutInfo.visibleItemsInfo
+                        .firstOrNull { it.index == active.pageIndex }
+                    val estPageH = visibleItem?.size ?: with(density) { (targetPageWidth.toPx() * 1.414f).roundToInt() }
+                    val viewportH = verticalListState.layoutInfo.viewportSize.height.coerceAtLeast(300)
+                    val targetYPx = (rotatedAnchor.centerY * estPageH).roundToInt()
+                    val offsetInItem = (targetYPx - (viewportH * 0.35f)).roundToInt()
+                        .coerceIn(0, (estPageH - 80).coerceAtLeast(0))
+                    verticalListState.animateScrollToItem(active.pageIndex, offsetInItem)
+
+                    val maxHoriz = verticalHorizScroll.maxValue
+                    if (maxHoriz > 0) {
+                        val targetHoriz = ((rotatedAnchor.centerX * (maxHoriz + verticalListState.layoutInfo.viewportSize.width)) -
+                            verticalListState.layoutInfo.viewportSize.width * 0.5f)
+                            .roundToInt()
+                            .coerceIn(0, maxHoriz)
+                        verticalHorizScroll.animateScrollTo(targetHoriz)
+                    }
+                } else {
+                    horizontalListState.animateScrollToItem(active.pageIndex)
+                }
+            }
 
             when {
                 isLoadingPdf -> {
@@ -1408,15 +1474,16 @@ fun PdfViewerScreen(
 
                 pdfHandle != null -> {
                     val handle = pdfHandle!!
-                    val matchedPageIndices = remember(searchMatches) {
-                        searchMatches.map { it.pageIndex }.toSet()
+                    val matches = pdfSearchState.matches
+                    val activeGlobalIdx = if (matches.isEmpty()) -1 else pdfSearchState.currentMatchIndex.coerceIn(0, matches.lastIndex)
+                    val matchesByPage = remember(matches, activeGlobalIdx) {
+                        matches.groupBy { it.pageIndex }
                     }
 
                     val scrollEnabled = activeTool == PdfAnnotationTool.NONE ||
                         activeTool == PdfAnnotationTool.TEXT_STAMP_PLACE ||
                         activeTool == PdfAnnotationTool.SIGNATURE_PLACE
                     val useHorizontalPan = zoomPercent > 105f
-                    val verticalHorizScroll = rememberScrollState()
                     if (orientation == PdfViewOrientation.VERTICAL) {
                         LazyColumn(
                             state = verticalListState,
@@ -1430,14 +1497,17 @@ fun PdfViewerScreen(
                                 .testTag("pdf_vertical_pages_list")
                         ) {
                             items(handle.pageCount, key = { it }) { pageIdx ->
+                                val pageMatches = matchesByPage[pageIdx].orEmpty()
                                 PdfRenderedPageCard(
                                     renderer = handle.renderer,
                                     mutex = renderMutex,
                                     pageIndex = pageIdx,
                                     totalPages = handle.pageCount,
                                     targetWidth = targetPageWidth,
+                                    rotationDegrees = pageRotationDegrees,
                                     nightReadingMode = nightReadingMode,
-                                    isMatched = pageIdx in matchedPageIndices,
+                                    pageMatches = pageMatches,
+                                    activeMatchGlobalIndex = activeGlobalIdx,
                                     activeTool = activeTool,
                                     activeInkColor = activeInkColor,
                                     pageInkStrokes = inkStrokes.filter { it.pageIndex == pageIdx },
@@ -1499,14 +1569,17 @@ fun PdfViewerScreen(
                                 .testTag("pdf_horizontal_pages_list")
                         ) {
                             items(handle.pageCount, key = { it }) { pageIdx ->
+                                val pageMatches = matchesByPage[pageIdx].orEmpty()
                                 PdfRenderedPageCard(
                                     renderer = handle.renderer,
                                     mutex = renderMutex,
                                     pageIndex = pageIdx,
                                     totalPages = handle.pageCount,
                                     targetWidth = targetPageWidth.coerceAtMost(availableWidth - 28.dp),
+                                    rotationDegrees = pageRotationDegrees,
                                     nightReadingMode = nightReadingMode,
-                                    isMatched = pageIdx in matchedPageIndices,
+                                    pageMatches = pageMatches,
+                                    activeMatchGlobalIndex = activeGlobalIdx,
                                     activeTool = activeTool,
                                     activeInkColor = activeInkColor,
                                     pageInkStrokes = inkStrokes.filter { it.pageIndex == pageIdx },
@@ -1988,8 +2061,10 @@ private fun PdfRenderedPageCard(
     pageIndex: Int,
     totalPages: Int,
     targetWidth: Dp,
+    rotationDegrees: Int = 0,
     nightReadingMode: Boolean,
-    isMatched: Boolean,
+    pageMatches: List<PdfSearchMatch> = emptyList(),
+    activeMatchGlobalIndex: Int = -1,
     activeTool: PdfAnnotationTool,
     activeInkColor: Int,
     pageInkStrokes: List<PdfInkAnnotation>,
@@ -2027,6 +2102,29 @@ private fun PdfRenderedPageCard(
         }
     }
 
+    val baseBmp = pageBitmapState.value
+    val normRotation = ((rotationDegrees % 360) + 360) % 360
+    val displayBmp = remember(baseBmp, normRotation) {
+        if (baseBmp == null || baseBmp.isRecycled) {
+            null
+        } else if (normRotation == 0) {
+            baseBmp
+        } else {
+            val matrix = Matrix().apply { postRotate(normRotation.toFloat()) }
+            Bitmap.createBitmap(baseBmp, 0, 0, baseBmp.width, baseBmp.height, matrix, true)
+        }
+    }
+    DisposableEffect(displayBmp, baseBmp) {
+        val rotatedCopy = if (displayBmp != null && displayBmp !== baseBmp) displayBmp else null
+        onDispose {
+            if (rotatedCopy != null && !rotatedCopy.isRecycled) {
+                rotatedCopy.recycle()
+            }
+        }
+    }
+
+    val hasActiveMatchOnPage = pageMatches.any { it.globalIndex == activeMatchGlobalIndex }
+    val isMatched = pageMatches.isNotEmpty()
     var pageBoxSize by remember { mutableStateOf(IntSize.Zero) }
     val liveStrokePoints = remember { mutableStateListOf<Pair<Float, Float>>() }
 
@@ -2035,13 +2133,22 @@ private fun PdfRenderedPageCard(
         color = if (nightReadingMode) Color(0xFF0F172A) else Color.White,
         shadowElevation = 4.dp,
         border = BorderStroke(
-            width = if (isMatched) 2.dp else 1.dp,
-            color = if (isMatched) PdfRed else if (nightReadingMode) Color(0xFF334155) else Color(0xFFD0D7DE)
+            width = when {
+                hasActiveMatchOnPage -> 2.dp
+                isMatched -> 1.5.dp
+                else -> 1.dp
+            },
+            color = when {
+                hasActiveMatchOnPage -> PdfRed
+                isMatched -> Color(0xFFD97706)
+                nightReadingMode -> Color(0xFF334155)
+                else -> Color(0xFFD0D7DE)
+            }
         ),
         modifier = Modifier.width(targetWidth)
     ) {
         Column {
-            val bmp = pageBitmapState.value
+            val bmp = displayBmp
             if (bmp != null && !bmp.isRecycled) {
                 Box(
                     modifier = Modifier
@@ -2179,6 +2286,64 @@ private fun PdfRenderedPageCard(
                         }
                     }
 
+                    // Capa de subrayado y resaltado temporal del buscador sobre las palabras encontradas
+                    if (pageMatches.isNotEmpty()) {
+                        Canvas(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .testTag("pdf_search_highlights_page_$pageIndex")
+                        ) {
+                            fun drawMatchHighlight(match: PdfSearchMatch, isActive: Boolean) {
+                                val fillColor = if (isActive) {
+                                    Color(0xFFFF6B00).copy(alpha = 0.34f)
+                                } else {
+                                    Color(0xFFFACC15).copy(alpha = 0.28f)
+                                }
+                                val underlineColor = if (isActive) PdfRed else Color(0xFFD97706)
+                                val underlineWidthPx = if (isActive) 3.5.dp.toPx() else 2.dp.toPx()
+
+                                match.rects.forEach { rawRect ->
+                                    val r = rawRect.rotatedClockwise(normRotation)
+                                    val leftPx = (r.left * size.width).coerceIn(0f, size.width)
+                                    val rightPx = (r.right * size.width).coerceIn(leftPx, size.width)
+                                    val topPx = (r.top * size.height).coerceIn(0f, size.height)
+                                    val bottomPx = (r.bottom * size.height).coerceIn(topPx, size.height)
+                                    val w = (rightPx - leftPx).coerceAtLeast(4f)
+                                    val h = (bottomPx - topPx).coerceAtLeast(4f)
+
+                                    drawRect(
+                                        color = fillColor,
+                                        topLeft = Offset(leftPx, topPx),
+                                        size = Size(w, h)
+                                    )
+                                    if (isActive) {
+                                        drawRect(
+                                            color = PdfRed.copy(alpha = 0.85f),
+                                            topLeft = Offset(leftPx, topPx),
+                                            size = Size(w, h),
+                                            style = Stroke(width = 1.5.dp.toPx())
+                                        )
+                                    }
+                                    drawLine(
+                                        color = underlineColor,
+                                        start = Offset(leftPx, topPx + h),
+                                        end = Offset(leftPx + w, topPx + h),
+                                        strokeWidth = underlineWidthPx,
+                                        cap = StrokeCap.Round
+                                    )
+                                }
+                            }
+
+                            // Primero dibujar todas las coincidencias inactivas; luego la activa encima para destacar
+                            pageMatches.filter { it.globalIndex != activeMatchGlobalIndex }.forEach { match ->
+                                drawMatchHighlight(match, isActive = false)
+                            }
+                            pageMatches.firstOrNull { it.globalIndex == activeMatchGlobalIndex }?.let { active ->
+                                drawMatchHighlight(active, isActive = true)
+                            }
+                        }
+                    }
+
                     // Previsualización de sellos y textos colocados
                     if (pageBoxSize.width > 0 && pageBoxSize.height > 0) {
                         val density = LocalDensity.current
@@ -2239,10 +2404,10 @@ private fun PdfRenderedPageCard(
                 )
                 if (isMatched) {
                     Text(
-                        text = "Coincidencia encontrada",
+                        text = if (pageMatches.size == 1) "1 coincidencia" else "${pageMatches.size} coincidencias",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = PdfRed
+                        color = if (hasActiveMatchOnPage) PdfRed else Color(0xFFB45309)
                     )
                 }
             }

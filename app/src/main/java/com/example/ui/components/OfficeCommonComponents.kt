@@ -91,6 +91,20 @@ fun formatFileSizeSpanish(bytes: Long): String {
     return "${EsFormat.formatNumber(mb, decimals = 2, fixedDecimals = true)} MB"
 }
 
+/**
+ * Formato compacto de tamaño para las tarjetas de cuadrícula (p. ej. "10,1 MB", "2,2 MB", "500 KB")
+ * manteniendo la coma decimal española y el espacio antes de la unidad.
+ */
+fun formatCompactGridFileSizeSpanish(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return "${EsFormat.formatNumber(kb, decimals = 0, fixedDecimals = false)} KB"
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return "${EsFormat.formatNumber(mb, decimals = 1, fixedDecimals = false)} MB"
+    val gb = mb / 1024.0
+    return "${EsFormat.formatNumber(gb, decimals = 1, fixedDecimals = false)} GB"
+}
+
 fun formatRelativeDateSpanish(timestamp: Long): String {
     val diff = System.currentTimeMillis() - timestamp
     val minutes = diff / 60_000L
