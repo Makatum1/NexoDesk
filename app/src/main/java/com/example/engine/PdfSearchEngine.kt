@@ -63,7 +63,11 @@ data class PdfPageSearchIndex(
     val normalizedText: String,
     val normToRawIndices: IntArray,
     val charBoxes: List<PdfNormalizedRect?>,
-    val pageAspectRatio: Float
+    val pageAspectRatio: Float,
+    val looseText: String = normalizedText,
+    val looseToRawIndices: IntArray = normToRawIndices,
+    val compactText: String = normalizedText,
+    val compactToRawIndices: IntArray = normToRawIndices
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -73,7 +77,11 @@ data class PdfPageSearchIndex(
             normalizedText == other.normalizedText &&
             normToRawIndices.contentEquals(other.normToRawIndices) &&
             charBoxes == other.charBoxes &&
-            pageAspectRatio == other.pageAspectRatio
+            pageAspectRatio == other.pageAspectRatio &&
+            looseText == other.looseText &&
+            looseToRawIndices.contentEquals(other.looseToRawIndices) &&
+            compactText == other.compactText &&
+            compactToRawIndices.contentEquals(other.compactToRawIndices)
     }
 
     override fun hashCode(): Int {
@@ -83,6 +91,10 @@ data class PdfPageSearchIndex(
         result = 31 * result + normToRawIndices.contentHashCode()
         result = 31 * result + charBoxes.hashCode()
         result = 31 * result + pageAspectRatio.hashCode()
+        result = 31 * result + looseText.hashCode()
+        result = 31 * result + looseToRawIndices.contentHashCode()
+        result = 31 * result + compactText.hashCode()
+        result = 31 * result + compactToRawIndices.contentHashCode()
         return result
     }
 }
@@ -110,7 +122,55 @@ data class PdfDocumentSearchIndexResult(
  */
 object PdfSearchEngine {
 
-    private val DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
+    private val DIACRITICS_REGEX = Regex("\\p{M}+")
+
+    private fun isInvisibleSearchChar(ch: Char): Boolean {
+        return ch == '\u00AD' || // soft hyphen
+            ch == '\u200B' || // zero-width space
+            ch == '\u200C' || // ZWNJ
+            ch == '\u200D' || // ZWJ
+            ch == '\u2060' || // word joiner
+            ch == '\uFEFF' || // BOM / zero-width no-break space
+            ch in '\uFE00'..'\uFE0F'
+    }
+
+    private fun isSearchWhitespace(ch: Char): Boolean {
+        return ch.isWhitespace() ||
+            Character.isSpaceChar(ch) ||
+            ch == '\u00A0' ||
+            ch == '\u2007' ||
+            ch == '\u202F'
+    }
+
+    private fun isFoldableSeparatorPunctuation(ch: Char): Boolean {
+        return ch == '.' || ch == ',' || ch == ';' || ch == ':' ||
+            ch == '!' || ch == '¡' || ch == '?' || ch == '¿' ||
+            ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}' ||
+            ch == '"' || ch == '\'' || ch == '«' || ch == '»' ||
+            ch == '-' || ch == '_' || ch == '/' || ch == '\\' ||
+            ch == '@' || ch == '|' || ch == '~' || ch == '·' || ch == '•' || ch == '*'
+    }
+
+    private fun isLineBreakHyphen(text: String, idx: Int): Boolean {
+        val ch = text[idx]
+        if (ch != '-' && ch != '\u2010') return false
+        if (idx <= 0 || !text[idx - 1].isLetter()) return false
+
+        var p = idx + 1
+        var sawLineBreak = false
+        while (p < text.length) {
+            val next = text[p]
+            if (next == '\n' || next == '\r') {
+                sawLineBreak = true
+                p++
+            } else if (isSearchWhitespace(next) || isInvisibleSearchChar(next)) {
+                p++
+            } else {
+                return sawLineBreak && next.isLetter()
+            }
+        }
+        return false
+    }
 
     suspend fun extractSearchIndex(
         context: Context,
@@ -194,41 +254,111 @@ object PdfSearchEngine {
         pageAspectRatio: Float = 210f / 297f
     ): PdfPageSearchIndex {
         val normSb = StringBuilder(rawText.length)
-        val mapList = ArrayList<Int>(rawText.length)
-        var lastWasSpace = true
+        val normMap = ArrayList<Int>(rawText.length)
+        val looseSb = StringBuilder(rawText.length)
+        val looseMap = ArrayList<Int>(rawText.length)
+        val compactSb = StringBuilder(rawText.length)
+        val compactMap = ArrayList<Int>(rawText.length)
 
-        for (rawIdx in rawText.indices) {
+        var lastNormSpace = true
+        var lastLooseSpace = true
+        var lastCompactSpace = true
+
+        fun appendSpaceToAll(rawIdx: Int) {
+            if (!lastNormSpace) {
+                normSb.append(' ')
+                normMap.add(rawIdx)
+                lastNormSpace = true
+            }
+            if (!lastLooseSpace) {
+                looseSb.append(' ')
+                looseMap.add(rawIdx)
+                lastLooseSpace = true
+            }
+            if (!lastCompactSpace) {
+                compactSb.append(' ')
+                compactMap.add(rawIdx)
+                lastCompactSpace = true
+            }
+        }
+
+        var rawIdx = 0
+        while (rawIdx < rawText.length) {
             val ch = rawText[rawIdx]
-            if (ch.isWhitespace() || ch == '\u00A0') {
-                if (!lastWasSpace) {
-                    normSb.append(' ')
-                    mapList.add(rawIdx)
-                    lastWasSpace = true
+            if (isInvisibleSearchChar(ch)) {
+                rawIdx++
+                continue
+            }
+            if (isLineBreakHyphen(rawText, rawIdx)) {
+                rawIdx++
+                while (rawIdx < rawText.length &&
+                    (isSearchWhitespace(rawText[rawIdx]) || isInvisibleSearchChar(rawText[rawIdx]))
+                ) {
+                    rawIdx++
                 }
+                continue
+            }
+            if (isSearchWhitespace(ch)) {
+                appendSpaceToAll(rawIdx)
+                rawIdx++
                 continue
             }
 
             val stripped = stripDiacriticsAndLower(ch.toString())
-            if (stripped.isEmpty()) continue
-            for (k in stripped.indices) {
-                normSb.append(stripped[k])
-                mapList.add(rawIdx)
-                lastWasSpace = false
+            if (stripped.isEmpty()) {
+                rawIdx++
+                continue
             }
+            for (k in stripped.indices) {
+                val folded = stripped[k]
+                normSb.append(folded)
+                normMap.add(rawIdx)
+                lastNormSpace = false
+
+                if (isFoldableSeparatorPunctuation(folded)) {
+                    if (!lastLooseSpace) {
+                        looseSb.append(' ')
+                        looseMap.add(rawIdx)
+                        lastLooseSpace = true
+                    }
+                    // En compactSb se omiten separadores dentro de un token para emparejar "D.N.I." con "dni"
+                } else {
+                    looseSb.append(folded)
+                    looseMap.add(rawIdx)
+                    lastLooseSpace = false
+
+                    compactSb.append(folded)
+                    compactMap.add(rawIdx)
+                    lastCompactSpace = false
+                }
+            }
+            rawIdx++
         }
 
         if (normSb.isNotEmpty() && normSb.last() == ' ') {
             normSb.deleteCharAt(normSb.length - 1)
-            mapList.removeAt(mapList.lastIndex)
+            normMap.removeAt(normMap.lastIndex)
+        }
+        if (looseSb.isNotEmpty() && looseSb.last() == ' ') {
+            looseSb.deleteCharAt(looseSb.length - 1)
+            looseMap.removeAt(looseMap.lastIndex)
+        }
+        if (compactSb.isNotEmpty() && compactSb.last() == ' ') {
+            compactSb.deleteCharAt(compactSb.length - 1)
+            compactMap.removeAt(compactMap.lastIndex)
         }
 
         return PdfPageSearchIndex(
             pageIndex = pageIndex,
             rawText = rawText,
             normalizedText = normSb.toString(),
-            normToRawIndices = mapList.toIntArray(),
+            normToRawIndices = normMap.toIntArray(),
             charBoxes = charBoxes,
-            pageAspectRatio = pageAspectRatio
+            pageAspectRatio = pageAspectRatio,
+            looseText = looseSb.toString(),
+            looseToRawIndices = looseMap.toIntArray(),
+            compactText = compactSb.toString(),
+            compactToRawIndices = compactMap.toIntArray()
         )
     }
 
@@ -237,7 +367,46 @@ object PdfSearchEngine {
         val sb = StringBuilder(cleaned.length)
         var lastSpace = true
         for (ch in cleaned) {
-            if (ch.isWhitespace() || ch == '\u00A0') {
+            if (isInvisibleSearchChar(ch)) continue
+            if (isSearchWhitespace(ch)) {
+                if (!lastSpace) {
+                    sb.append(' ')
+                    lastSpace = true
+                }
+            } else {
+                sb.append(ch)
+                lastSpace = false
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    fun normalizeQueryIgnoringPunctuation(query: String): String {
+        val cleaned = stripDiacriticsAndLower(query)
+        val sb = StringBuilder(cleaned.length)
+        var lastSpace = true
+        for (ch in cleaned) {
+            if (isInvisibleSearchChar(ch)) continue
+            if (isSearchWhitespace(ch) || isFoldableSeparatorPunctuation(ch)) {
+                if (!lastSpace) {
+                    sb.append(' ')
+                    lastSpace = true
+                }
+            } else {
+                sb.append(ch)
+                lastSpace = false
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    fun normalizeQueryCompactTokens(query: String): String {
+        val cleaned = stripDiacriticsAndLower(query)
+        val sb = StringBuilder(cleaned.length)
+        var lastSpace = true
+        for (ch in cleaned) {
+            if (isInvisibleSearchChar(ch) || isFoldableSeparatorPunctuation(ch)) continue
+            if (isSearchWhitespace(ch)) {
                 if (!lastSpace) {
                     sb.append(' ')
                     lastSpace = true
@@ -251,40 +420,110 @@ object PdfSearchEngine {
     }
 
     /**
-     * Localiza TODAS las coincidencias en todas las páginas de [pages] normalizando mayúsculas y tildes.
+     * Normaliza un texto para comparaciones tolerantes a tildes, diéresis, ligaduras, mayúsculas y puntuación.
+     */
+    fun foldForTextMatch(input: String): String = normalizeQueryIgnoringPunctuation(input)
+
+    /**
+     * Localiza TODAS las coincidencias en todas las páginas de [pages] ignorando tildes, diéresis,
+     * ligaduras, mayúsculas/minúsculas, guiones de salto de línea y separadores de puntuación según la consulta.
      */
     fun search(
         pages: List<PdfPageSearchIndex>,
         query: String
     ): List<PdfSearchMatch> {
-        val normQuery = normalizeQuery(query)
-        if (normQuery.isEmpty() || pages.isEmpty()) return emptyList()
+        val strictQuery = normalizeQuery(query)
+        val looseQuery = normalizeQueryIgnoringPunctuation(query)
+        val compactQuery = normalizeQueryCompactTokens(query)
+        if ((strictQuery.isEmpty() && looseQuery.isEmpty()) || pages.isEmpty()) return emptyList()
+
+        val hasExplicitPunctuation = strictQuery.any { isFoldableSeparatorPunctuation(it) }
+
+        fun findRawSpans(
+            haystack: String,
+            mapIndices: IntArray,
+            needle: String
+        ): List<Pair<Int, Int>> {
+            if (needle.isEmpty() || haystack.length < needle.length || mapIndices.isEmpty()) {
+                return emptyList()
+            }
+            val found = ArrayList<Pair<Int, Int>>()
+            var searchFrom = 0
+            while (searchFrom <= haystack.length - needle.length) {
+                val foundPos = haystack.indexOf(needle, startIndex = searchFrom)
+                if (foundPos < 0) break
+                val normEndInclusive = (foundPos + needle.length - 1).coerceAtMost(mapIndices.lastIndex)
+                val origStart = mapIndices.getOrNull(foundPos) ?: 0
+                val origEndInclusive = (mapIndices.getOrNull(normEndInclusive) ?: origStart).coerceAtLeast(origStart)
+                found.add(origStart to origEndInclusive)
+                searchFrom = foundPos + needle.length
+            }
+            return found
+        }
+
+        fun mergeUniqueSpans(
+            accepted: MutableList<Pair<Int, Int>>,
+            incoming: List<Pair<Int, Int>>
+        ) {
+            for (cand in incoming) {
+                val overlaps = accepted.any { (aStart, aEnd) ->
+                    cand.first <= aEnd && cand.second >= aStart
+                }
+                if (!overlaps) {
+                    accepted.add(cand)
+                }
+            }
+        }
+
+        val perPageSpans = ArrayList<Pair<PdfPageSearchIndex, List<Pair<Int, Int>>>>(pages.size)
+
+        if (hasExplicitPunctuation) {
+            var anyStrictMatch = false
+            for (page in pages) {
+                val strictSpans = findRawSpans(page.normalizedText, page.normToRawIndices, strictQuery)
+                if (strictSpans.isNotEmpty()) anyStrictMatch = true
+                perPageSpans.add(page to strictSpans)
+            }
+            if (!anyStrictMatch) {
+                perPageSpans.clear()
+                for (page in pages) {
+                    val merged = mutableListOf<Pair<Int, Int>>()
+                    mergeUniqueSpans(merged, findRawSpans(page.looseText, page.looseToRawIndices, looseQuery))
+                    mergeUniqueSpans(merged, findRawSpans(page.compactText, page.compactToRawIndices, compactQuery))
+                    merged.sortBy { it.first }
+                    perPageSpans.add(page to merged)
+                }
+            }
+        } else {
+            for (page in pages) {
+                val merged = mutableListOf<Pair<Int, Int>>()
+                mergeUniqueSpans(merged, findRawSpans(page.normalizedText, page.normToRawIndices, strictQuery))
+                mergeUniqueSpans(merged, findRawSpans(page.looseText, page.looseToRawIndices, looseQuery))
+                mergeUniqueSpans(merged, findRawSpans(page.compactText, page.compactToRawIndices, compactQuery))
+                merged.sortBy { it.first }
+                perPageSpans.add(page to merged)
+            }
+        }
 
         val matches = mutableListOf<PdfSearchMatch>()
         var globalIdx = 0
 
-        for (page in pages) {
-            val haystack = page.normalizedText
-            if (haystack.isEmpty()) continue
-            var searchFrom = 0
-            while (searchFrom <= haystack.length - normQuery.length) {
-                val foundPos = haystack.indexOf(normQuery, startIndex = searchFrom)
-                if (foundPos < 0) break
+        for ((page, spans) in perPageSpans) {
+            if (spans.isEmpty()) continue
+            for ((origStart, origEndInclusive) in spans) {
+                val safeStart = origStart.coerceIn(0, (page.rawText.length - 1).coerceAtLeast(0))
+                val safeEnd = origEndInclusive.coerceIn(safeStart, (page.rawText.length - 1).coerceAtLeast(0))
 
-                val normEndInclusive = foundPos + normQuery.length - 1
-                val origStart = page.normToRawIndices.getOrNull(foundPos) ?: 0
-                val origEndInclusive = page.normToRawIndices.getOrNull(normEndInclusive) ?: origStart
-
-                val glyphRects = ArrayList<PdfNormalizedRect>((origEndInclusive - origStart + 1).coerceAtLeast(1))
-                for (rIdx in origStart..origEndInclusive.coerceAtMost(page.charBoxes.lastIndex)) {
+                val glyphRects = ArrayList<PdfNormalizedRect>((safeEnd - safeStart + 1).coerceAtLeast(1))
+                for (rIdx in safeStart..safeEnd.coerceAtMost(page.charBoxes.lastIndex)) {
                     page.charBoxes[rIdx]?.let { glyphRects.add(it) }
                 }
 
                 val mergedRects = mergeCharBoxesIntoLineRects(glyphRects)
                 val firstRect = mergedRects.firstOrNull()
 
-                val snippetStart = (origStart - 24).coerceAtLeast(0)
-                val snippetEnd = (origEndInclusive + 1 + 36).coerceAtMost(page.rawText.length)
+                val snippetStart = (safeStart - 24).coerceAtLeast(0)
+                val snippetEnd = (safeEnd + 1 + 36).coerceAtMost(page.rawText.length)
                 val snippet = page.rawText
                     .substring(snippetStart, snippetEnd)
                     .replace('\n', ' ')
@@ -302,7 +541,6 @@ object PdfSearchEngine {
                         anchorYFraction = firstRect?.centerY ?: 0.25f
                     )
                 )
-                searchFrom = foundPos + normQuery.length
             }
         }
         return matches
@@ -340,9 +578,27 @@ object PdfSearchEngine {
     }
 
     private fun stripDiacriticsAndLower(input: String): String {
-        val decomposed = Normalizer.normalize(input, Normalizer.Form.NFD)
+        val decomposed = Normalizer.normalize(input, Normalizer.Form.NFKD)
         val noMarks = DIACRITICS_REGEX.replace(decomposed, "")
-        return noMarks.lowercase(EsFormat.spanishLocale)
+        val lowered = DIACRITICS_REGEX.replace(noMarks.lowercase(EsFormat.spanishLocale), "")
+        if (lowered.isEmpty()) return ""
+        val sb = StringBuilder(lowered.length)
+        for (ch in lowered) {
+            when (ch) {
+                'ß' -> sb.append("ss")
+                'æ' -> sb.append("ae")
+                'œ' -> sb.append("oe")
+                'ø' -> sb.append('o')
+                'đ' -> sb.append('d')
+                'ł' -> sb.append('l')
+                'ı' -> sb.append('i')
+                '‘', '’', '‚', '‛' -> sb.append('\'')
+                '“', '”', '„', '‟' -> sb.append('"')
+                '‐', '‑', '‒', '–', '—', '―', '−' -> sb.append('-')
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 
     private class CoordinateCaptureStripper(

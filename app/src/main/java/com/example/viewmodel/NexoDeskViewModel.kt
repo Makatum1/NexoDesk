@@ -278,11 +278,12 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
                 DocumentFilter.PDF -> doc.format == DocumentFormat.PDF
                 DocumentFilter.TRASH -> true
             }
-            val matchesQuery = query.isBlank() ||
-                doc.title.contains(query, ignoreCase = true) ||
-                doc.formatExtension.contains(query, ignoreCase = true) ||
-                doc.previewSnippet.contains(query, ignoreCase = true) ||
-                doc.folderName.contains(query, ignoreCase = true)
+            val foldedQuery = PdfSearchEngine.foldForTextMatch(query)
+            val matchesQuery = foldedQuery.isEmpty() ||
+                PdfSearchEngine.foldForTextMatch(doc.title).contains(foldedQuery) ||
+                PdfSearchEngine.foldForTextMatch(doc.formatExtension).contains(foldedQuery) ||
+                PdfSearchEngine.foldForTextMatch(doc.previewSnippet).contains(foldedQuery) ||
+                PdfSearchEngine.foldForTextMatch(doc.folderName).contains(foldedQuery)
             matchesTrashAndFolder && matchesFilter && matchesQuery
         }
 

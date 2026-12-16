@@ -301,6 +301,28 @@ class NexoDeskRequirementsTest {
         assertEquals(1, crossLineMatches.size)
         assertTrue(crossLineMatches.first().rects.size >= 2)
 
+        val richRaw = "La adminis-\ntración del ediﬁcio «N.I.F. 123» en España: Hola, mundo; Art. 14 — pingüino y e\u00ADmail 1,50 y 1 50."
+        val richBoxes = richRaw.mapIndexed { idx, ch ->
+            if (ch.isWhitespace()) null
+            else PdfNormalizedRect(
+                left = (0.04f + (idx % 30) * 0.03f).coerceIn(0f, 0.94f),
+                top = (0.08f + (idx / 30) * 0.08f).coerceIn(0f, 0.90f),
+                right = (0.065f + (idx % 30) * 0.03f).coerceIn(0f, 0.98f),
+                bottom = (0.13f + (idx / 30) * 0.08f).coerceIn(0f, 0.95f)
+            )
+        }
+        val richPage = PdfSearchEngine.buildPageIndexFromText(0, richRaw, richBoxes)
+        assertEquals(1, PdfSearchEngine.search(listOf(richPage), "ADMINISTRACION").size)
+        assertEquals(1, PdfSearchEngine.search(listOf(richPage), "EDIFICIO").size)
+        assertEquals(1, PdfSearchEngine.search(listOf(richPage), "espana").size)
+        assertEquals(1, PdfSearchEngine.search(listOf(richPage), "hola mundo").size)
+        assertEquals(1, PdfSearchEngine.search(listOf(richPage), "art 14").size)
+        assertEquals(1, PdfSearchEngine.search(listOf(richPage), "nif").size)
+        assertEquals(1, PdfSearchEngine.search(listOf(richPage), "PINGUINO").size)
+        assertEquals(1, PdfSearchEngine.search(listOf(richPage), "email").size)
+        // Una consulta con puntuación numérica explícita respeta esa puntuación sin falsos positivos
+        assertEquals(1, PdfSearchEngine.search(listOf(richPage), "1,50").size)
+
         val r0 = PdfNormalizedRect(0.12f, 0.25f, 0.42f, 0.31f)
         val r360 = r0.rotatedClockwise(90).rotatedClockwise(90).rotatedClockwise(90).rotatedClockwise(90)
         assertEquals(r0.left, r360.left, 1e-4f)
