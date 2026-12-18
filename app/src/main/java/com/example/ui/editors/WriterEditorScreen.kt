@@ -103,6 +103,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.material.icons.filled.Edit
@@ -115,9 +116,14 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -128,6 +134,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -146,6 +153,7 @@ import com.example.model.TrackedChangeEntry
 import com.example.model.WriterBlock
 import com.example.model.WriterDocument
 import com.example.model.WriterTextStyle
+import com.example.ui.components.FocalZoomMath
 import com.example.ui.components.NexoDeskNotebookHeader
 import com.example.ui.components.NotebookbarRibbon
 import com.example.ui.components.OfficeColorToolbarButton
@@ -158,8 +166,12 @@ import com.example.ui.components.RibbonPainterActionButton
 import com.example.ui.components.RibbonPillButton
 import com.example.ui.components.SidebarSectionHeader
 import com.example.ui.components.ZoomPercentageIndicatorOverlay
+import com.example.ui.components.commitFocalPosition
+import com.example.ui.components.commitFocalScroll
 import com.example.ui.components.detectTwoFingerPinchZoom
+import com.example.ui.components.findLazyListFocalAnchor
 import com.example.ui.components.parseHexColor
+import com.example.ui.components.rememberFocalPinchZoomState
 import com.example.ui.components.rememberNexoDeskTtsController
 import com.example.ui.components.rememberVoiceDictationLauncher
 import com.example.ui.components.visualZoomLayout
@@ -193,6 +205,14 @@ private val WRITER_TEXT_COLORS = listOf(
 )
 private val WRITER_HIGHLIGHT_COLORS = listOf(
     null, "#FEF08A", "#BBF7D0", "#BFDBFE", "#FBCFE8", "#FED7AA"
+)
+
+private data class WriterZoomCommit(
+    val targetScrollX: Int,
+    val anchorIdx: Int,
+    val anchorFraction: Float,
+    val targetScreenY: Float,
+    val pageHeightPxNew: Float
 )
 
 @Composable
@@ -253,11 +273,13 @@ fun WriterEditorScreen(
     val sharedHorizScroll = rememberScrollState()
 
     var sidebarOpen by remember { mutableStateOf(false) }
+    val pinchZoomState = rememberFocalPinchZoomState(zoomPercent, minZoom = 50f, maxZoom = 300f)
     var isPinchingZoom by remember { mutableStateOf(false) }
     var showZoomHud by remember { mutableStateOf(false) }
-    val latestZoom by rememberUpdatedState(zoomPercent)
+    val displayZoomPercent = pinchZoomState.displayZoomPercent
+    val latestSettledZoom by rememberUpdatedState(pinchZoomState.settledZoomPercent)
 
-    LaunchedEffect(zoomPercent, isPinchingZoom) {
+    LaunchedEffect(displayZoomPercent, isPinchingZoom) {
         if (isPinchingZoom) {
             showZoomHud = true
         } else if (showZoomHud) {
@@ -602,7 +624,7 @@ fun WriterEditorScreen(
     val darkBackdrop = isDarkTheme
     val backdropColor = if (darkBackdrop) CanvasBackdropDark else CanvasBackdropLight
     val paperColor = if (darkBackdrop) PaperDark else PaperWhite
-    val zoomScale = (zoomPercent / 100f).coerceIn(0.5f, 3.0f)
+    val zoomScale = (pinchZoomState.settledZoomPercent / 100f).coerceIn(0.5f, 3.0f)
 
     val startVoiceDictation = rememberVoiceDictationLauncher(
         onTextRecognized = { spoken ->
@@ -1492,19 +1514,71 @@ fun WriterEditorScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .background(backdropColor)
-                .detectTwoFingerPinchZoom(
-                    currentZoomProvider = { latestZoom },
-                    minZoom = 50f,
-                    maxZoom = 300f,
-                    onZoomChange = onZoomChange,
-                    onPinchActiveChange = { isPinchingZoom = it }
-                )
         ) {
             val viewportWidthDp = maxWidth
             val baseFitScale = ((viewportWidthDp.value - 24f).coerceAtLeast(220f) / paginated.pageWidthPt)
                 .coerceIn(0.35f, 1.5f)
-            val combinedVisualScale = baseFitScale * zoomScale
+            val combinedVisualScale = (baseFitScale * zoomScale).coerceIn(0.2f, 5.0f)
             val totalCm = (paginated.pageSize.widthMm(paginated.orientation) / 10f).roundToInt().coerceAtLeast(10)
+
+            val pageWidthLogicalPx = with(outerDensity) { paginated.pageWidthPt.dp.toPx() }
+            val pageHeightLogicalPx = with(outerDensity) { paginated.pageHeightPt.dp.toPx() }
+            val horizPaddingPx = with(outerDensity) { 12.dp.toPx() }
+            var listViewportSize by remember { mutableStateOf(IntSize.Zero) }
+            var pendingZoomCommit by remember { mutableStateOf<WriterZoomCommit?>(null) }
+            var lastHandledZoomPercent by remember { mutableFloatStateOf(pinchZoomState.settledZoomPercent) }
+
+            LaunchedEffect(pendingZoomCommit) {
+                val commit = pendingZoomCommit ?: return@LaunchedEffect
+                withFrameNanos { }
+                sharedHorizScroll.commitFocalScroll(commit.targetScrollX)
+                lazyListState.commitFocalPosition(
+                    anchorItemIndex = commit.anchorIdx,
+                    anchorFractionInItem = commit.anchorFraction,
+                    targetViewportPosPx = commit.targetScreenY,
+                    estimatedItemSizeAfterZoom = { commit.pageHeightPxNew.roundToInt().coerceAtLeast(1) }
+                )
+                currentPageIndex = lazyListState.firstVisibleItemIndex.coerceIn(0, (paginated.pageCount - 1).coerceAtLeast(0))
+                pendingZoomCommit = null
+            }
+
+            LaunchedEffect(zoomPercent) {
+                val targetZoom = zoomPercent.coerceIn(50f, 300f)
+                if (pinchZoomState.isPinching || pendingZoomCommit != null || abs(targetZoom - lastHandledZoomPercent) < 0.05f) {
+                    return@LaunchedEffect
+                }
+                val oldZoom = lastHandledZoomPercent
+                lastHandledZoomPercent = targetZoom
+                val vw = listViewportSize.width.toFloat()
+                val vh = listViewportSize.height.toFloat()
+                if (vw <= 0f || vh <= 0f) return@LaunchedEffect
+
+                val oldScale = (baseFitScale * (oldZoom / 100f)).coerceIn(0.2f, 5.0f)
+                val newScale = (baseFitScale * (targetZoom / 100f)).coerceIn(0.2f, 5.0f)
+                val centerX = vw * 0.5f
+                val centerY = vh * 0.5f
+                val anchor = findLazyListFocalAnchor(lazyListState.layoutInfo, centerY, paginated.pageCount)
+                val targetScrollX = FocalZoomMath.computeCenteredContentTargetScroll(
+                    viewportSizePx = vw,
+                    scaledContentSizeOld = pageWidthLogicalPx * oldScale,
+                    symmetricPaddingPx = horizPaddingPx,
+                    scrollOldPx = sharedHorizScroll.value.toFloat(),
+                    scaledContentSizeNew = pageWidthLogicalPx * newScale,
+                    viewportPosOld = centerX,
+                    viewportPosNew = centerX
+                )
+                withFrameNanos { }
+                sharedHorizScroll.commitFocalScroll(targetScrollX)
+                if (anchor != null) {
+                    lazyListState.commitFocalPosition(
+                        anchorItemIndex = anchor.first,
+                        anchorFractionInItem = anchor.second,
+                        targetViewportPosPx = centerY,
+                        estimatedItemSizeAfterZoom = { (pageHeightLogicalPx * newScale).roundToInt().coerceAtLeast(1) }
+                    )
+                    currentPageIndex = lazyListState.firstVisibleItemIndex.coerceIn(0, (paginated.pageCount - 1).coerceAtLeast(0))
+                }
+            }
 
             Column(
                 modifier = Modifier
@@ -1517,7 +1591,8 @@ fun WriterEditorScreen(
                     }
             ) {
                 if (!isReadingMode) {
-                    val rulerScaledWidth = (paginated.pageWidthPt * baseFitScale * zoomScale.coerceAtMost(1.25f)).dp
+                    val liveZoomScale = (displayZoomPercent / 100f).coerceIn(0.5f, 3.0f)
+                    val rulerScaledWidth = (paginated.pageWidthPt * baseFitScale * liveZoomScale.coerceAtMost(1.25f)).dp
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1536,16 +1611,101 @@ fun WriterEditorScreen(
                     }
                 }
 
-                LazyColumn(
-                    state = lazyListState,
-                    contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .testTag("writer_pages_lazy_column")
+                        .onSizeChanged { listViewportSize = it }
+                        .clipToBounds()
+                        .detectTwoFingerPinchZoom(
+                            onPinchStart = { initialCentroid ->
+                                pendingZoomCommit = null
+                                pinchZoomState.startPinch(initialCentroid, latestSettledZoom)
+                                isPinchingZoom = true
+                            },
+                            onTransform = { prevCentroid, currCentroid, zoomChange ->
+                                pinchZoomState.stepPinch(prevCentroid, currCentroid, zoomChange)
+                            },
+                            onPinchEnd = {
+                                val oldZoom = pinchZoomState.baseZoomPercent
+                                val finalZoom = pinchZoomState.displayZoomPercent
+                                val ref = pinchZoomState.lastCentroid
+                                val ratio = pinchZoomState.previewRatio.coerceAtLeast(1e-4f)
+                                val q = (ref - pinchZoomState.previewOffset) / ratio
+                                val vw = listViewportSize.width.toFloat()
+                                val oldScale = (baseFitScale * (oldZoom / 100f)).coerceIn(0.2f, 5.0f)
+                                val newScale = (baseFitScale * (finalZoom / 100f)).coerceIn(0.2f, 5.0f)
+                                val targetScrollX = FocalZoomMath.computeCenteredContentTargetScroll(
+                                    viewportSizePx = vw,
+                                    scaledContentSizeOld = pageWidthLogicalPx * oldScale,
+                                    symmetricPaddingPx = horizPaddingPx,
+                                    scrollOldPx = sharedHorizScroll.value.toFloat(),
+                                    scaledContentSizeNew = pageWidthLogicalPx * newScale,
+                                    viewportPosOld = q.x,
+                                    viewportPosNew = ref.x
+                                )
+                                val anchor = findLazyListFocalAnchor(
+                                    layoutInfo = lazyListState.layoutInfo,
+                                    viewportPosPx = q.y,
+                                    maxItemIndexExclusive = paginated.pageCount
+                                ) ?: (safeCurrentPage to 0f)
+                                lastHandledZoomPercent = finalZoom
+                                pendingZoomCommit = WriterZoomCommit(
+                                    targetScrollX = targetScrollX,
+                                    anchorIdx = anchor.first,
+                                    anchorFraction = anchor.second,
+                                    targetScreenY = ref.y,
+                                    pageHeightPxNew = pageHeightLogicalPx * newScale
+                                )
+                                pinchZoomState.isPinching = false
+                                pinchZoomState.previewRatio = 1f
+                                pinchZoomState.previewOffset = Offset.Zero
+                                isPinchingZoom = false
+                                onZoomChange(finalZoom)
+                            }
+                        )
                 ) {
+                    LazyColumn(
+                        state = lazyListState,
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                if (pinchZoomState.isPinching) {
+                                    scaleX = pinchZoomState.previewRatio
+                                    scaleY = pinchZoomState.previewRatio
+                                    translationX = pinchZoomState.previewOffset.x
+                                    translationY = pinchZoomState.previewOffset.y
+                                    transformOrigin = TransformOrigin(0f, 0f)
+                                } else {
+                                    val commit = pendingZoomCommit
+                                    if (commit != null) {
+                                        val clampedX = commit.targetScrollX.coerceIn(0, sharedHorizScroll.maxValue.coerceAtLeast(0))
+                                        translationX = (sharedHorizScroll.value - clampedX).toFloat()
+                                        val info = lazyListState.layoutInfo
+                                        val vis = info.visibleItemsInfo.firstOrNull { it.index == commit.anchorIdx }
+                                        if (vis != null) {
+                                            val (tIdx, tOff) = FocalZoomMath.computeLazyListTargetPosition(
+                                                layoutInfo = info,
+                                                anchorItemIndex = commit.anchorIdx,
+                                                anchorFractionInItem = commit.anchorFraction,
+                                                targetViewportPosPx = commit.targetScreenY,
+                                                estimatedItemSizeAfterZoom = { commit.pageHeightPxNew.roundToInt().coerceAtLeast(1) }
+                                            )
+                                            if (tIdx > 0 || tOff > 0) {
+                                                val actualY = vis.offset.toFloat() +
+                                                    info.beforeContentPadding.toFloat() +
+                                                    commit.anchorFraction * vis.size.toFloat()
+                                                translationY = commit.targetScreenY - actualY
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            .testTag("writer_pages_lazy_column")
+                    ) {
                     itemsIndexed(
                         items = paginated.pages,
                         key = { idx, _ -> "page_${entity.id}_$idx" }
@@ -1892,6 +2052,7 @@ fun WriterEditorScreen(
                         }
                     }
                 }
+                }
             }
 
             // Panel lateral derecho colapsable
@@ -2074,7 +2235,7 @@ fun WriterEditorScreen(
             }
 
             ZoomPercentageIndicatorOverlay(
-                zoomPercent = zoomPercent,
+                zoomPercent = displayZoomPercent,
                 visible = showZoomHud,
                 accentColor = WriterBlue,
                 onResetZoom = { onZoomChange(100f) },
@@ -2088,7 +2249,7 @@ fun WriterEditorScreen(
         OfficeStatusBarWithZoom(
             statusText = "Página ${safeCurrentPage + 1} de ${paginated.pageCount} • ${document.wordCount()} palabras • ${document.charCount()} car. • ${document.pageSize.shortLabel} • ${document.orientation.spanishLabel} • .${entity.formatExtension.uppercase()}",
             accentColor = WriterBlue,
-            zoomPercent = zoomPercent,
+            zoomPercent = displayZoomPercent,
             onZoomChange = {
                 showZoomHud = true
                 onZoomChange(it)

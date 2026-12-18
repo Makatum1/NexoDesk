@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -29,6 +30,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -105,10 +107,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -117,6 +125,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.DocumentEntity
@@ -133,13 +142,18 @@ import com.example.engine.PdfTextStampAnnotation
 import com.example.engine.PdfToDocxConverter
 import com.example.engine.PdfWatermarkOptions
 import com.example.model.OfficeModule
+import com.example.ui.components.FocalZoomMath
 import com.example.ui.components.NotebookbarRibbon
 import com.example.ui.components.OfficeStatusBarWithZoom
 import com.example.ui.components.OfficeToolbarButton
 import com.example.ui.components.RibbonActionButton
 import com.example.ui.components.RibbonGroup
 import com.example.ui.components.ZoomPercentageIndicatorOverlay
+import com.example.ui.components.commitFocalPosition
+import com.example.ui.components.commitFocalScroll
 import com.example.ui.components.detectTwoFingerPinchZoom
+import com.example.ui.components.findLazyListFocalAnchor
+import com.example.ui.components.rememberFocalPinchZoomState
 import com.example.ui.components.rememberNexoDeskTtsController
 import com.example.ui.theme.CalcGreen
 import com.example.ui.theme.CanvasBackdropDark
@@ -156,9 +170,21 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val PDF_RIBBON_TABS = listOf("Archivo", "Ver", "Organizar", "Anotar")
+
+private data class PdfZoomCommit(
+    val orientation: PdfViewOrientation,
+    val targetOrthoScroll: Int,
+    val anchorIdx: Int,
+    val anchorFraction: Float,
+    val targetScreenMain: Float,
+    val scaleRatio: Float,
+    val capturedItemSizes: Map<Int, Int>,
+    val fallbackItemSizeNew: Float
+)
 
 private data class PdfDocumentHandle(
     val pfd: ParcelFileDescriptor,
@@ -247,11 +273,13 @@ fun PdfViewerScreen(
     var orientation by remember { mutableStateOf(PdfViewOrientation.VERTICAL) }
     var pageRotationDegrees by remember(entity.id) { mutableIntStateOf(0) }
     var nightReadingMode by remember { mutableStateOf(false) }
+    val pinchZoomState = rememberFocalPinchZoomState(zoomPercent, minZoom = 50f, maxZoom = 300f)
     var isPinchingZoom by remember { mutableStateOf(false) }
     var showZoomHud by remember { mutableStateOf(false) }
-    val latestZoom by rememberUpdatedState(zoomPercent)
+    val displayZoomPercent = pinchZoomState.displayZoomPercent
+    val latestSettledZoom by rememberUpdatedState(pinchZoomState.settledZoomPercent)
 
-    LaunchedEffect(zoomPercent, isPinchingZoom) {
+    LaunchedEffect(displayZoomPercent, isPinchingZoom) {
         if (isPinchingZoom) {
             showZoomHud = true
         } else if (showZoomHud) {
@@ -324,6 +352,7 @@ fun PdfViewerScreen(
     val verticalListState = rememberLazyListState()
     val horizontalListState = rememberLazyListState()
     val verticalHorizScroll = rememberScrollState()
+    val horizontalVertScroll = rememberScrollState()
 
     // Abrir PdfRenderer en Dispatchers.IO y cerrarlo automáticamente al salir
     LaunchedEffect(pdfFile.absolutePath, entity.lastModified, reloadNonce) {
@@ -1288,27 +1317,135 @@ fun PdfViewerScreen(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) { onCloseMenu() }
-                .detectTwoFingerPinchZoom(
-                    currentZoomProvider = { latestZoom },
-                    minZoom = 50f,
-                    maxZoom = 300f,
-                    onZoomChange = onZoomChange,
-                    onPinchActiveChange = { isPinchingZoom = it }
-                )
         ) {
             val availableWidth = maxWidth
+            val availableHeight = maxHeight
             val density = LocalDensity.current
-            val zoomScale = zoomPercent / 100f
-            val targetPageWidth: Dp = ((availableWidth.value - 24f).coerceAtLeast(240f) * zoomScale)
-                .coerceIn(180f, 1800f)
-                .dp
+            val zoomScale = pinchZoomState.settledZoomPercent / 100f
+            fun pageWidthForZoom(zoomPct: Float): Float =
+                ((availableWidth.value - 24f).coerceAtLeast(240f) * (zoomPct / 100f)).coerceIn(180f, 1800f)
+
+            val targetPageWidth: Dp = pageWidthForZoom(pinchZoomState.settledZoomPercent).dp
+            var canvasSizePx by remember { mutableStateOf(IntSize.Zero) }
+            var pendingPdfCommit by remember { mutableStateOf<PdfZoomCommit?>(null) }
+            var lastHandledZoomPercent by remember { mutableFloatStateOf(pinchZoomState.settledZoomPercent) }
+
+            LaunchedEffect(pendingPdfCommit) {
+                val commit = pendingPdfCommit ?: return@LaunchedEffect
+                withFrameNanos { }
+                val handle = pdfHandle
+                if (handle != null) {
+                    if (commit.orientation == PdfViewOrientation.VERTICAL) {
+                        verticalHorizScroll.commitFocalScroll(commit.targetOrthoScroll)
+                        verticalListState.commitFocalPosition(
+                            anchorItemIndex = commit.anchorIdx,
+                            anchorFractionInItem = commit.anchorFraction,
+                            targetViewportPosPx = commit.targetScreenMain,
+                            estimatedItemSizeAfterZoom = { idx ->
+                                val prev = commit.capturedItemSizes[idx]
+                                if (prev != null) (prev * commit.scaleRatio).roundToInt().coerceAtLeast(1)
+                                else commit.fallbackItemSizeNew.roundToInt().coerceAtLeast(1)
+                            }
+                        )
+                    } else {
+                        horizontalVertScroll.commitFocalScroll(commit.targetOrthoScroll)
+                        horizontalListState.commitFocalPosition(
+                            anchorItemIndex = commit.anchorIdx,
+                            anchorFractionInItem = commit.anchorFraction,
+                            targetViewportPosPx = commit.targetScreenMain,
+                            estimatedItemSizeAfterZoom = { idx ->
+                                val prev = commit.capturedItemSizes[idx]
+                                if (prev != null) (prev * commit.scaleRatio).roundToInt().coerceAtLeast(1)
+                                else commit.fallbackItemSizeNew.roundToInt().coerceAtLeast(1)
+                            }
+                        )
+                    }
+                }
+                pendingPdfCommit = null
+            }
+
+            LaunchedEffect(zoomPercent) {
+                val targetZoom = zoomPercent.coerceIn(50f, 300f)
+                if (pinchZoomState.isPinching || pendingPdfCommit != null || abs(targetZoom - lastHandledZoomPercent) < 0.05f) {
+                    return@LaunchedEffect
+                }
+                val oldZoom = lastHandledZoomPercent
+                lastHandledZoomPercent = targetZoom
+                val handle = pdfHandle ?: return@LaunchedEffect
+                val vw = canvasSizePx.width.toFloat()
+                val vh = canvasSizePx.height.toFloat()
+                if (vw <= 0f || vh <= 0f) return@LaunchedEffect
+
+                val wOldPx = with(density) { pageWidthForZoom(oldZoom).dp.toPx() }
+                val wNewPx = with(density) { pageWidthForZoom(targetZoom).dp.toPx() }
+                val ratio = if (wOldPx > 1f) wNewPx / wOldPx else 1f
+                val cx = vw * 0.5f
+                val cy = vh * 0.5f
+
+                if (orientation == PdfViewOrientation.VERTICAL) {
+                    val padX = with(density) { 12.dp.toPx() }
+                    val captured = verticalListState.layoutInfo.visibleItemsInfo.associate { it.index to it.size }
+                    val anchor = findLazyListFocalAnchor(verticalListState.layoutInfo, cy, handle.pageCount)
+                    val targetScrollX = FocalZoomMath.computeCenteredContentTargetScroll(
+                        viewportSizePx = vw,
+                        scaledContentSizeOld = wOldPx,
+                        symmetricPaddingPx = padX,
+                        scrollOldPx = verticalHorizScroll.value.toFloat(),
+                        scaledContentSizeNew = wNewPx,
+                        viewportPosOld = cx,
+                        viewportPosNew = cx
+                    )
+                    withFrameNanos { }
+                    verticalHorizScroll.commitFocalScroll(targetScrollX)
+                    if (anchor != null) {
+                        verticalListState.commitFocalPosition(
+                            anchorItemIndex = anchor.first,
+                            anchorFractionInItem = anchor.second,
+                            targetViewportPosPx = cy,
+                            estimatedItemSizeAfterZoom = { idx ->
+                                val prev = captured[idx]
+                                if (prev != null) (prev * ratio).roundToInt().coerceAtLeast(1)
+                                else (wNewPx * 1.414f).roundToInt().coerceAtLeast(1)
+                            }
+                        )
+                    }
+                } else {
+                    val padY = with(density) { 16.dp.toPx() }
+                    val hOldPx = wOldPx * 1.414f
+                    val hNewPx = wNewPx * 1.414f
+                    val captured = horizontalListState.layoutInfo.visibleItemsInfo.associate { it.index to it.size }
+                    val anchor = findLazyListFocalAnchor(horizontalListState.layoutInfo, cx, handle.pageCount)
+                    val targetScrollY = FocalZoomMath.computeCenteredContentTargetScroll(
+                        viewportSizePx = vh,
+                        scaledContentSizeOld = hOldPx,
+                        symmetricPaddingPx = padY,
+                        scrollOldPx = horizontalVertScroll.value.toFloat(),
+                        scaledContentSizeNew = hNewPx,
+                        viewportPosOld = cy,
+                        viewportPosNew = cy
+                    )
+                    withFrameNanos { }
+                    horizontalVertScroll.commitFocalScroll(targetScrollY)
+                    if (anchor != null) {
+                        horizontalListState.commitFocalPosition(
+                            anchorItemIndex = anchor.first,
+                            anchorFractionInItem = anchor.second,
+                            targetViewportPosPx = cx,
+                            estimatedItemSizeAfterZoom = { idx ->
+                                val prev = captured[idx]
+                                if (prev != null) (prev * ratio).roundToInt().coerceAtLeast(1)
+                                else wNewPx.roundToInt().coerceAtLeast(1)
+                            }
+                        )
+                    }
+                }
+            }
 
             LaunchedEffect(
                 pdfSearchState.isSearchActive,
                 pdfSearchState.matches,
                 pdfSearchState.currentMatchIndex,
                 orientation,
-                targetPageWidth,
                 pageRotationDegrees
             ) {
                 val matches = pdfSearchState.matches
@@ -1425,150 +1562,306 @@ fun PdfViewerScreen(
                     val scrollEnabled = activeTool == PdfAnnotationTool.NONE ||
                         activeTool == PdfAnnotationTool.TEXT_STAMP_PLACE ||
                         activeTool == PdfAnnotationTool.SIGNATURE_PLACE
-                    val useHorizontalPan = zoomPercent > 105f
-                    if (orientation == PdfViewOrientation.VERTICAL) {
-                        LazyColumn(
-                            state = verticalListState,
-                            userScrollEnabled = scrollEnabled,
-                            contentPadding = PaddingValues(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(if (useHorizontalPan && scrollEnabled) Modifier.horizontalScroll(verticalHorizScroll) else Modifier)
-                                .testTag("pdf_vertical_pages_list")
-                        ) {
-                            items(handle.pageCount, key = { it }) { pageIdx ->
-                                val pageMatches = matchesByPage[pageIdx].orEmpty()
-                                PdfRenderedPageCard(
-                                    renderer = handle.renderer,
-                                    mutex = renderMutex,
-                                    pageIndex = pageIdx,
-                                    totalPages = handle.pageCount,
-                                    targetWidth = targetPageWidth,
-                                    rotationDegrees = pageRotationDegrees,
-                                    nightReadingMode = nightReadingMode,
-                                    pageMatches = pageMatches,
-                                    activeMatchGlobalIndex = activeGlobalIdx,
-                                    activeTool = activeTool,
-                                    activeInkColor = activeInkColor,
-                                    pageInkStrokes = inkByPage[pageIdx].orEmpty(),
-                                    pageTextStamps = stampsByPage[pageIdx].orEmpty(),
-                                    pageSignatures = sigsByPage[pageIdx].orEmpty(),
-                                    onAddInkStroke = { stroke ->
-                                        inkStrokes.add(stroke)
-                                        annotationHistory.add(0)
-                                    },
-                                    onTapPlaceStamp = { fx, fy ->
-                                        pendingStampDraft?.let { (txt, boxed, colorArgb) ->
-                                            textStamps.add(
-                                                PdfTextStampAnnotation(
-                                                    pageIndex = pageIdx,
-                                                    xFraction = fx,
-                                                    yFraction = fy,
-                                                    text = txt,
-                                                    colorArgb = colorArgb,
-                                                    isBoxedStamp = boxed
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onSizeChanged { canvasSizePx = it }
+                            .clipToBounds()
+                            .detectTwoFingerPinchZoom(
+                                onPinchStart = { initialCentroid ->
+                                    pendingPdfCommit = null
+                                    pinchZoomState.startPinch(initialCentroid, latestSettledZoom)
+                                    isPinchingZoom = true
+                                },
+                                onTransform = { prevCentroid, currCentroid, zoomChange ->
+                                    pinchZoomState.stepPinch(prevCentroid, currCentroid, zoomChange)
+                                },
+                                onPinchEnd = {
+                                    val oldZoom = pinchZoomState.baseZoomPercent
+                                    val finalZoom = pinchZoomState.displayZoomPercent
+                                    val ref = pinchZoomState.lastCentroid
+                                    val ratio = pinchZoomState.previewRatio.coerceAtLeast(1e-4f)
+                                    val q = (ref - pinchZoomState.previewOffset) / ratio
+                                    val wOldPx = with(density) { pageWidthForZoom(oldZoom).dp.toPx() }
+                                    val wNewPx = with(density) { pageWidthForZoom(finalZoom).dp.toPx() }
+                                    val widthScaleRatio = if (wOldPx > 1f) wNewPx / wOldPx else 1f
+                                    val vw = canvasSizePx.width.toFloat()
+                                    val vh = canvasSizePx.height.toFloat()
+
+                                    if (orientation == PdfViewOrientation.VERTICAL) {
+                                        val padX = with(density) { 12.dp.toPx() }
+                                        val captured = verticalListState.layoutInfo.visibleItemsInfo.associate { it.index to it.size }
+                                        val anchor = findLazyListFocalAnchor(
+                                            verticalListState.layoutInfo,
+                                            q.y,
+                                            handle.pageCount
+                                        ) ?: ((currentPageNumber - 1).coerceIn(0, (handle.pageCount - 1).coerceAtLeast(0)) to 0f)
+                                        val targetScrollX = FocalZoomMath.computeCenteredContentTargetScroll(
+                                            viewportSizePx = vw,
+                                            scaledContentSizeOld = wOldPx,
+                                            symmetricPaddingPx = padX,
+                                            scrollOldPx = verticalHorizScroll.value.toFloat(),
+                                            scaledContentSizeNew = wNewPx,
+                                            viewportPosOld = q.x,
+                                            viewportPosNew = ref.x
+                                        )
+                                        lastHandledZoomPercent = finalZoom
+                                        pendingPdfCommit = PdfZoomCommit(
+                                            orientation = PdfViewOrientation.VERTICAL,
+                                            targetOrthoScroll = targetScrollX,
+                                            anchorIdx = anchor.first,
+                                            anchorFraction = anchor.second,
+                                            targetScreenMain = ref.y,
+                                            scaleRatio = widthScaleRatio,
+                                            capturedItemSizes = captured,
+                                            fallbackItemSizeNew = wNewPx * 1.414f
+                                        )
+                                    } else {
+                                        val padY = with(density) { 16.dp.toPx() }
+                                        val captured = horizontalListState.layoutInfo.visibleItemsInfo.associate { it.index to it.size }
+                                        val anchor = findLazyListFocalAnchor(
+                                            horizontalListState.layoutInfo,
+                                            q.x,
+                                            handle.pageCount
+                                        ) ?: ((currentPageNumber - 1).coerceIn(0, (handle.pageCount - 1).coerceAtLeast(0)) to 0f)
+                                        val hOldPx = wOldPx * 1.414f
+                                        val hNewPx = wNewPx * 1.414f
+                                        val targetScrollY = FocalZoomMath.computeCenteredContentTargetScroll(
+                                            viewportSizePx = vh,
+                                            scaledContentSizeOld = hOldPx,
+                                            symmetricPaddingPx = padY,
+                                            scrollOldPx = horizontalVertScroll.value.toFloat(),
+                                            scaledContentSizeNew = hNewPx,
+                                            viewportPosOld = q.y,
+                                            viewportPosNew = ref.y
+                                        )
+                                        lastHandledZoomPercent = finalZoom
+                                        pendingPdfCommit = PdfZoomCommit(
+                                            orientation = PdfViewOrientation.HORIZONTAL,
+                                            targetOrthoScroll = targetScrollY,
+                                            anchorIdx = anchor.first,
+                                            anchorFraction = anchor.second,
+                                            targetScreenMain = ref.x,
+                                            scaleRatio = widthScaleRatio,
+                                            capturedItemSizes = captured,
+                                            fallbackItemSizeNew = wNewPx
+                                        )
+                                    }
+                                    pinchZoomState.isPinching = false
+                                    pinchZoomState.previewRatio = 1f
+                                    pinchZoomState.previewOffset = Offset.Zero
+                                    isPinchingZoom = false
+                                    onZoomChange(finalZoom)
+                                }
+                            )
+                    ) {
+                        val layerModifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                if (pinchZoomState.isPinching) {
+                                    scaleX = pinchZoomState.previewRatio
+                                    scaleY = pinchZoomState.previewRatio
+                                    translationX = pinchZoomState.previewOffset.x
+                                    translationY = pinchZoomState.previewOffset.y
+                                    transformOrigin = TransformOrigin(0f, 0f)
+                                } else {
+                                    val commit = pendingPdfCommit
+                                    if (commit != null) {
+                                        if (commit.orientation == PdfViewOrientation.VERTICAL) {
+                                            val clampedX = commit.targetOrthoScroll.coerceIn(0, verticalHorizScroll.maxValue.coerceAtLeast(0))
+                                            translationX = (verticalHorizScroll.value - clampedX).toFloat()
+                                            val info = verticalListState.layoutInfo
+                                            val vis = info.visibleItemsInfo.firstOrNull { it.index == commit.anchorIdx }
+                                            if (vis != null) {
+                                                val (tIdx, tOff) = FocalZoomMath.computeLazyListTargetPosition(
+                                                    layoutInfo = info,
+                                                    anchorItemIndex = commit.anchorIdx,
+                                                    anchorFractionInItem = commit.anchorFraction,
+                                                    targetViewportPosPx = commit.targetScreenMain,
+                                                    estimatedItemSizeAfterZoom = { idx ->
+                                                        val prev = commit.capturedItemSizes[idx]
+                                                        if (prev != null) (prev * commit.scaleRatio).roundToInt().coerceAtLeast(1)
+                                                        else commit.fallbackItemSizeNew.roundToInt().coerceAtLeast(1)
+                                                    }
                                                 )
-                                            )
-                                            annotationHistory.add(1)
-                                            pendingStampDraft = null
-                                            activeTool = PdfAnnotationTool.NONE
-                                        }
-                                    },
-                                    onTapPlaceSignature = { fx, fy ->
-                                        pendingSignature?.let { sig ->
-                                            val boxW = 0.28f
-                                            val boxH = 0.11f
-                                            signaturePlacements.add(
-                                                PdfSignaturePlacement(
-                                                    pageIndex = pageIdx,
-                                                    strokes = sig.strokes,
-                                                    xFraction = (fx - boxW / 2f).coerceIn(0.02f, 1f - boxW - 0.02f),
-                                                    yFraction = (fy - boxH / 2f).coerceIn(0.02f, 1f - boxH - 0.02f),
-                                                    widthFraction = boxW,
-                                                    heightFraction = boxH,
-                                                    colorArgb = sig.colorArgb
+                                                if (tIdx > 0 || tOff > 0) {
+                                                    val actualY = vis.offset.toFloat() + info.beforeContentPadding.toFloat() +
+                                                        commit.anchorFraction * vis.size.toFloat()
+                                                    translationY = commit.targetScreenMain - actualY
+                                                }
+                                            }
+                                        } else {
+                                            val clampedY = commit.targetOrthoScroll.coerceIn(0, horizontalVertScroll.maxValue.coerceAtLeast(0))
+                                            translationY = (horizontalVertScroll.value - clampedY).toFloat()
+                                            val info = horizontalListState.layoutInfo
+                                            val vis = info.visibleItemsInfo.firstOrNull { it.index == commit.anchorIdx }
+                                            if (vis != null) {
+                                                val (tIdx, tOff) = FocalZoomMath.computeLazyListTargetPosition(
+                                                    layoutInfo = info,
+                                                    anchorItemIndex = commit.anchorIdx,
+                                                    anchorFractionInItem = commit.anchorFraction,
+                                                    targetViewportPosPx = commit.targetScreenMain,
+                                                    estimatedItemSizeAfterZoom = { idx ->
+                                                        val prev = commit.capturedItemSizes[idx]
+                                                        if (prev != null) (prev * commit.scaleRatio).roundToInt().coerceAtLeast(1)
+                                                        else commit.fallbackItemSizeNew.roundToInt().coerceAtLeast(1)
+                                                    }
                                                 )
-                                            )
-                                            annotationHistory.add(2)
-                                            pendingSignature = null
-                                            activeTool = PdfAnnotationTool.NONE
+                                                if (tIdx > 0 || tOff > 0) {
+                                                    val actualX = vis.offset.toFloat() + info.beforeContentPadding.toFloat() +
+                                                        commit.anchorFraction * vis.size.toFloat()
+                                                    translationX = commit.targetScreenMain - actualX
+                                                }
+                                            }
                                         }
                                     }
-                                )
+                                }
                             }
-                        }
-                    } else {
-                        LazyRow(
-                            state = horizontalListState,
-                            userScrollEnabled = scrollEnabled,
-                            contentPadding = PaddingValues(16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("pdf_horizontal_pages_list")
-                        ) {
-                            items(handle.pageCount, key = { it }) { pageIdx ->
-                                val pageMatches = matchesByPage[pageIdx].orEmpty()
-                                PdfRenderedPageCard(
-                                    renderer = handle.renderer,
-                                    mutex = renderMutex,
-                                    pageIndex = pageIdx,
-                                    totalPages = handle.pageCount,
-                                    targetWidth = targetPageWidth.coerceAtMost(availableWidth - 28.dp),
-                                    rotationDegrees = pageRotationDegrees,
-                                    nightReadingMode = nightReadingMode,
-                                    pageMatches = pageMatches,
-                                    activeMatchGlobalIndex = activeGlobalIdx,
-                                    activeTool = activeTool,
-                                    activeInkColor = activeInkColor,
-                                    pageInkStrokes = inkByPage[pageIdx].orEmpty(),
-                                    pageTextStamps = stampsByPage[pageIdx].orEmpty(),
-                                    pageSignatures = sigsByPage[pageIdx].orEmpty(),
-                                    onAddInkStroke = { stroke ->
-                                        inkStrokes.add(stroke)
-                                        annotationHistory.add(0)
-                                    },
-                                    onTapPlaceStamp = { fx, fy ->
-                                        pendingStampDraft?.let { (txt, boxed, colorArgb) ->
-                                            textStamps.add(
-                                                PdfTextStampAnnotation(
-                                                    pageIndex = pageIdx,
-                                                    xFraction = fx,
-                                                    yFraction = fy,
-                                                    text = txt,
-                                                    colorArgb = colorArgb,
-                                                    isBoxedStamp = boxed
+                        if (orientation == PdfViewOrientation.VERTICAL) {
+                            LazyColumn(
+                                state = verticalListState,
+                                userScrollEnabled = scrollEnabled,
+                                contentPadding = PaddingValues(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = layerModifier
+                                    .widthIn(min = availableWidth)
+                                    .horizontalScroll(verticalHorizScroll, enabled = scrollEnabled)
+                                    .testTag("pdf_vertical_pages_list")
+                            ) {
+                                items(handle.pageCount, key = { it }) { pageIdx ->
+                                    val pageMatches = matchesByPage[pageIdx].orEmpty()
+                                    PdfRenderedPageCard(
+                                        renderer = handle.renderer,
+                                        mutex = renderMutex,
+                                        pageIndex = pageIdx,
+                                        totalPages = handle.pageCount,
+                                        targetWidth = targetPageWidth,
+                                        rotationDegrees = pageRotationDegrees,
+                                        nightReadingMode = nightReadingMode,
+                                        pageMatches = pageMatches,
+                                        activeMatchGlobalIndex = activeGlobalIdx,
+                                        activeTool = activeTool,
+                                        activeInkColor = activeInkColor,
+                                        pageInkStrokes = inkByPage[pageIdx].orEmpty(),
+                                        pageTextStamps = stampsByPage[pageIdx].orEmpty(),
+                                        pageSignatures = sigsByPage[pageIdx].orEmpty(),
+                                        onAddInkStroke = { stroke ->
+                                            inkStrokes.add(stroke)
+                                            annotationHistory.add(0)
+                                        },
+                                        onTapPlaceStamp = { fx, fy ->
+                                            pendingStampDraft?.let { (txt, boxed, colorArgb) ->
+                                                textStamps.add(
+                                                    PdfTextStampAnnotation(
+                                                        pageIndex = pageIdx,
+                                                        xFraction = fx,
+                                                        yFraction = fy,
+                                                        text = txt,
+                                                        colorArgb = colorArgb,
+                                                        isBoxedStamp = boxed
+                                                    )
                                                 )
-                                            )
-                                            annotationHistory.add(1)
-                                            pendingStampDraft = null
-                                            activeTool = PdfAnnotationTool.NONE
-                                        }
-                                    },
-                                    onTapPlaceSignature = { fx, fy ->
-                                        pendingSignature?.let { sig ->
-                                            val boxW = 0.28f
-                                            val boxH = 0.11f
-                                            signaturePlacements.add(
-                                                PdfSignaturePlacement(
-                                                    pageIndex = pageIdx,
-                                                    strokes = sig.strokes,
-                                                    xFraction = (fx - boxW / 2f).coerceIn(0.02f, 1f - boxW - 0.02f),
-                                                    yFraction = (fy - boxH / 2f).coerceIn(0.02f, 1f - boxH - 0.02f),
-                                                    widthFraction = boxW,
-                                                    heightFraction = boxH,
-                                                    colorArgb = sig.colorArgb
+                                                annotationHistory.add(1)
+                                                pendingStampDraft = null
+                                                activeTool = PdfAnnotationTool.NONE
+                                            }
+                                        },
+                                        onTapPlaceSignature = { fx, fy ->
+                                            pendingSignature?.let { sig ->
+                                                val boxW = 0.28f
+                                                val boxH = 0.11f
+                                                signaturePlacements.add(
+                                                    PdfSignaturePlacement(
+                                                        pageIndex = pageIdx,
+                                                        strokes = sig.strokes,
+                                                        xFraction = (fx - boxW / 2f).coerceIn(0.02f, 1f - boxW - 0.02f),
+                                                        yFraction = (fy - boxH / 2f).coerceIn(0.02f, 1f - boxH - 0.02f),
+                                                        widthFraction = boxW,
+                                                        heightFraction = boxH,
+                                                        colorArgb = sig.colorArgb
+                                                    )
                                                 )
-                                            )
-                                            annotationHistory.add(2)
-                                            pendingSignature = null
-                                            activeTool = PdfAnnotationTool.NONE
+                                                annotationHistory.add(2)
+                                                pendingSignature = null
+                                                activeTool = PdfAnnotationTool.NONE
+                                            }
                                         }
-                                    }
-                                )
+                                    )
+                                }
+                            }
+                        } else {
+                            LazyRow(
+                                state = horizontalListState,
+                                userScrollEnabled = scrollEnabled,
+                                contentPadding = PaddingValues(16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = layerModifier
+                                    .heightIn(min = availableHeight)
+                                    .verticalScroll(horizontalVertScroll, enabled = scrollEnabled)
+                                    .testTag("pdf_horizontal_pages_list")
+                            ) {
+                                items(handle.pageCount, key = { it }) { pageIdx ->
+                                    val pageMatches = matchesByPage[pageIdx].orEmpty()
+                                    PdfRenderedPageCard(
+                                        renderer = handle.renderer,
+                                        mutex = renderMutex,
+                                        pageIndex = pageIdx,
+                                        totalPages = handle.pageCount,
+                                        targetWidth = targetPageWidth,
+                                        rotationDegrees = pageRotationDegrees,
+                                        nightReadingMode = nightReadingMode,
+                                        pageMatches = pageMatches,
+                                        activeMatchGlobalIndex = activeGlobalIdx,
+                                        activeTool = activeTool,
+                                        activeInkColor = activeInkColor,
+                                        pageInkStrokes = inkByPage[pageIdx].orEmpty(),
+                                        pageTextStamps = stampsByPage[pageIdx].orEmpty(),
+                                        pageSignatures = sigsByPage[pageIdx].orEmpty(),
+                                        onAddInkStroke = { stroke ->
+                                            inkStrokes.add(stroke)
+                                            annotationHistory.add(0)
+                                        },
+                                        onTapPlaceStamp = { fx, fy ->
+                                            pendingStampDraft?.let { (txt, boxed, colorArgb) ->
+                                                textStamps.add(
+                                                    PdfTextStampAnnotation(
+                                                        pageIndex = pageIdx,
+                                                        xFraction = fx,
+                                                        yFraction = fy,
+                                                        text = txt,
+                                                        colorArgb = colorArgb,
+                                                        isBoxedStamp = boxed
+                                                    )
+                                                )
+                                                annotationHistory.add(1)
+                                                pendingStampDraft = null
+                                                activeTool = PdfAnnotationTool.NONE
+                                            }
+                                        },
+                                        onTapPlaceSignature = { fx, fy ->
+                                            pendingSignature?.let { sig ->
+                                                val boxW = 0.28f
+                                                val boxH = 0.11f
+                                                signaturePlacements.add(
+                                                    PdfSignaturePlacement(
+                                                        pageIndex = pageIdx,
+                                                        strokes = sig.strokes,
+                                                        xFraction = (fx - boxW / 2f).coerceIn(0.02f, 1f - boxW - 0.02f),
+                                                        yFraction = (fy - boxH / 2f).coerceIn(0.02f, 1f - boxH - 0.02f),
+                                                        widthFraction = boxW,
+                                                        heightFraction = boxH,
+                                                        colorArgb = sig.colorArgb
+                                                    )
+                                                )
+                                                annotationHistory.add(2)
+                                                pendingSignature = null
+                                                activeTool = PdfAnnotationTool.NONE
+                                            }
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -1576,7 +1869,7 @@ fun PdfViewerScreen(
             }
 
             ZoomPercentageIndicatorOverlay(
-                zoomPercent = zoomPercent,
+                zoomPercent = displayZoomPercent,
                 visible = showZoomHud,
                 accentColor = PdfRed,
                 onResetZoom = { onZoomChange(100f) },
@@ -1592,7 +1885,7 @@ fun PdfViewerScreen(
         OfficeStatusBarWithZoom(
             statusText = "Página $safePage de $totalPages • ${orientation.spanishLabel} • PDF",
             accentColor = PdfRed,
-            zoomPercent = zoomPercent,
+            zoomPercent = displayZoomPercent,
             onZoomChange = {
                 showZoomHud = true
                 onZoomChange(it)

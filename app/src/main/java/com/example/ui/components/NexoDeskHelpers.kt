@@ -20,7 +20,13 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,15 +54,21 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.layout
@@ -388,46 +400,320 @@ fun AppLockScreen(
 }
 
 /**
- * Detector de gesto pinch-to-zoom con DOS dedos únicamente.
- * Con un solo dedo deja pasar íntegros el scroll, la selección de texto y la posición del cursor.
+ * Utilidades matemáticas puras para transformar la vista y calcular el scroll manteniendo fijo
+ * el punto de pellizco (centroide entre dos dedos).
+ */
+internal object FocalZoomMath {
+
+    /**
+     * Calcula el nuevo factor de escala relativo [previewRatio] y desplazamiento [previewOffset]
+     * para un gesto multitáctil con origen de transformación `(0, 0)`, de forma que el punto de
+     * contenido bajo [previousCentroid] permanezca visualmente en [currentCentroid].
+     */
+    fun stepFocalTransform(
+        currentRatio: Float,
+        currentOffset: Offset,
+        previousCentroid: Offset,
+        currentCentroid: Offset,
+        zoomChange: Float,
+        minRatio: Float,
+        maxRatio: Float
+    ): Pair<Float, Offset> {
+        val safeCurrRatio = currentRatio.coerceAtLeast(1e-4f)
+        val safeMin = minRatio.coerceAtLeast(1e-4f)
+        val safeMax = maxRatio.coerceAtLeast(safeMin)
+        val newRatio = (safeCurrRatio * zoomChange).coerceIn(safeMin, safeMax)
+        val deltaRatio = newRatio / safeCurrRatio
+        val newOffset = currentCentroid - (previousCentroid - currentOffset) * deltaRatio
+        return newRatio to newOffset
+    }
+
+    /**
+     * Calcula el scroll X exacto para un contenedor centrado de anchura mínima `viewportWidthPx`
+     * (p. ej. hojas de Writer, páginas PDF verticales o escenario de Impress).
+     */
+    fun computeCenteredContentTargetScroll(
+        viewportSizePx: Float,
+        scaledContentSizeOld: Float,
+        symmetricPaddingPx: Float,
+        scrollOldPx: Float,
+        scaledContentSizeNew: Float,
+        viewportPosOld: Float,
+        viewportPosNew: Float
+    ): Int {
+        if (viewportSizePx <= 0f) return 0
+        val rowOld = maxOf(viewportSizePx, scaledContentSizeOld + symmetricPaddingPx * 2f)
+        val contentStartOld = (rowOld - scaledContentSizeOld) * 0.5f - scrollOldPx
+        val docFraction = if (scaledContentSizeOld > 1f) {
+            (viewportPosOld - contentStartOld) / scaledContentSizeOld
+        } else {
+            0.5f
+        }
+        val rowNew = maxOf(viewportSizePx, scaledContentSizeNew + symmetricPaddingPx * 2f)
+        val contentStartInRowNew = (rowNew - scaledContentSizeNew) * 0.5f
+        val desiredScroll = contentStartInRowNew + docFraction * scaledContentSizeNew - viewportPosNew
+        val maxScroll = (rowNew - viewportSizePx).coerceAtLeast(0f)
+        return desiredScroll.roundToInt().coerceIn(0, maxScroll.roundToInt())
+    }
+
+    /**
+     * Calcula el desplazamiento lineal exacto (usado en cuadrículas alineadas al origen como Calc).
+     */
+    fun computeLinearTargetScroll(
+        oldScrollPx: Float,
+        oldZoomScale: Float,
+        newZoomScale: Float,
+        oldViewportPos: Float,
+        newViewportPos: Float,
+        stickyHeaderOldPx: Float = 0f,
+        stickyHeaderNewPx: Float = 0f
+    ): Int {
+        val safeOldScale = oldZoomScale.coerceAtLeast(0.01f)
+        val unscaledDocPos = ((oldViewportPos - stickyHeaderOldPx + oldScrollPx) / safeOldScale).coerceAtLeast(0f)
+        val desired = unscaledDocPos * newZoomScale - (newViewportPos - stickyHeaderNewPx)
+        return desired.roundToInt().coerceAtLeast(0)
+    }
+
+    /**
+     * Convierte un evento [LazyListLayoutInfo] + lista de tamaños estimados por ítem en `(index, scrollOffset)`
+     * exacto para mantener el ítem y fracción vertical bajo el centroide tras cambiar el zoom.
+     */
+    fun computeLazyListTargetPosition(
+        layoutInfo: LazyListLayoutInfo,
+        anchorItemIndex: Int,
+        anchorFractionInItem: Float,
+        targetViewportPosPx: Float,
+        estimatedItemSizeAfterZoom: (index: Int) -> Int
+    ): Pair<Int, Int> {
+        val total = layoutInfo.totalItemsCount
+        if (total <= 0) return 0 to 0
+        val safeIdx = anchorItemIndex.coerceIn(0, total - 1)
+        val visibleNew = layoutInfo.visibleItemsInfo.firstOrNull { it.index == safeIdx }
+        val newItemSize = (visibleNew?.size ?: estimatedItemSizeAfterZoom(safeIdx)).coerceAtLeast(1)
+        val beforePad = layoutInfo.beforeContentPadding.toFloat()
+        val spacing = layoutInfo.mainAxisItemSpacing.toFloat()
+
+        // Posición deseada del borde superior del ítem en coordenadas del viewport (0 = borde superior del LazyColumn/Row)
+        var desiredTopInViewport = targetViewportPosPx - anchorFractionInItem * newItemSize
+        var walkIdx = safeIdx
+        while (desiredTopInViewport > beforePad && walkIdx > 0) {
+            walkIdx--
+            val prevSize = (layoutInfo.visibleItemsInfo.firstOrNull { it.index == walkIdx }?.size
+                ?: estimatedItemSizeAfterZoom(walkIdx)).coerceAtLeast(1)
+            desiredTopInViewport -= (prevSize.toFloat() + spacing)
+        }
+        val scrollOffset = if (walkIdx == 0 && desiredTopInViewport >= beforePad) {
+            0
+        } else {
+            (beforePad - desiredTopInViewport).roundToInt().coerceAtLeast(0)
+        }
+        return walkIdx to scrollOffset
+    }
+}
+
+/**
+ * Estado observable para zoom visual centrado en el punto de pellizco durante el gesto y commit fluido.
+ */
+@Stable
+class FocalPinchZoomState(
+    initialZoomPercent: Float,
+    val minZoom: Float = 50f,
+    val maxZoom: Float = 300f
+) {
+    var settledZoomPercent by mutableFloatStateOf(initialZoomPercent.coerceIn(minZoom, maxZoom))
+    var isPinching by mutableStateOf(false)
+    var previewRatio by mutableFloatStateOf(1f)
+    var previewOffset by mutableStateOf(Offset.Zero)
+    var lastCentroid by mutableStateOf(Offset.Zero)
+    var baseZoomPercent by mutableFloatStateOf(initialZoomPercent.coerceIn(minZoom, maxZoom))
+
+    val displayZoomPercent: Float
+        get() = if (isPinching) {
+            (baseZoomPercent * previewRatio).coerceIn(minZoom, maxZoom)
+        } else {
+            settledZoomPercent
+        }
+
+    fun startPinch(initialCentroid: Offset, currentSettledZoom: Float) {
+        val safeZoom = currentSettledZoom.coerceIn(minZoom, maxZoom)
+        settledZoomPercent = safeZoom
+        baseZoomPercent = safeZoom
+        previewRatio = 1f
+        previewOffset = Offset.Zero
+        if (initialCentroid.isSpecified) {
+            lastCentroid = initialCentroid
+        }
+        isPinching = true
+    }
+
+    fun stepPinch(previousCentroid: Offset, currentCentroid: Offset, zoomChange: Float) {
+        val minRatio = minZoom / baseZoomPercent.coerceAtLeast(1f)
+        val maxRatio = maxZoom / baseZoomPercent.coerceAtLeast(1f)
+        val (nextRatio, nextOffset) = FocalZoomMath.stepFocalTransform(
+            currentRatio = previewRatio,
+            currentOffset = previewOffset,
+            previousCentroid = previousCentroid,
+            currentCentroid = currentCentroid,
+            zoomChange = zoomChange,
+            minRatio = minRatio,
+            maxRatio = maxRatio
+        )
+        previewRatio = nextRatio
+        previewOffset = nextOffset
+        lastCentroid = currentCentroid
+    }
+}
+
+@Composable
+fun rememberFocalPinchZoomState(
+    zoomPercent: Float,
+    minZoom: Float = 50f,
+    maxZoom: Float = 300f
+): FocalPinchZoomState = remember(minZoom, maxZoom) {
+    FocalPinchZoomState(zoomPercent, minZoom, maxZoom)
+}.also { state ->
+    if (!state.isPinching) {
+        state.settledZoomPercent = zoomPercent.coerceIn(minZoom, maxZoom)
+    }
+}
+
+/**
+ * Busca en un [LazyListLayoutInfo] el ítem visible (dentro de `[0, maxItemIndexExclusive)`) que
+ * contiene a [viewportPosPx] o el más cercano al mismo, devolviendo `(index, fractionInItem)`.
+ */
+fun findLazyListFocalAnchor(
+    layoutInfo: LazyListLayoutInfo,
+    viewportPosPx: Float,
+    maxItemIndexExclusive: Int
+): Pair<Int, Float>? {
+    val candidates = layoutInfo.visibleItemsInfo.filter { it.index in 0 until maxItemIndexExclusive }
+    if (candidates.isEmpty()) return null
+    val beforePad = layoutInfo.beforeContentPadding.toFloat()
+    val containing = candidates.firstOrNull { item ->
+        val top = item.offset.toFloat() + beforePad
+        val bottom = top + item.size.toFloat()
+        viewportPosPx in top..bottom
+    } ?: candidates.minByOrNull { item ->
+        val top = item.offset.toFloat() + beforePad
+        val center = top + item.size.toFloat() * 0.5f
+        abs(viewportPosPx - center)
+    } ?: return null
+
+    val topPx = containing.offset.toFloat() + beforePad
+    val fraction = ((viewportPosPx - topPx) / containing.size.toFloat().coerceAtLeast(1f))
+    return containing.index to fraction
+}
+
+/**
+ * Desplaza inmediatamente un [ScrollState] hasta [targetScrollPx] una vez completada la medición.
+ */
+suspend fun ScrollState.commitFocalScroll(targetScrollPx: Int) {
+    val clamped = targetScrollPx.coerceIn(0, maxValue.coerceAtLeast(0))
+    if (value != clamped) {
+        scrollTo(clamped)
+    }
+}
+
+/**
+ * Ajusta inmediatamente un [LazyListState] usando el ancla focal capturada.
+ */
+suspend fun LazyListState.commitFocalPosition(
+    anchorItemIndex: Int,
+    anchorFractionInItem: Float,
+    targetViewportPosPx: Float,
+    estimatedItemSizeAfterZoom: (index: Int) -> Int
+) {
+    val (idx, offset) = FocalZoomMath.computeLazyListTargetPosition(
+        layoutInfo = layoutInfo,
+        anchorItemIndex = anchorItemIndex,
+        anchorFractionInItem = anchorFractionInItem,
+        targetViewportPosPx = targetViewportPosPx,
+        estimatedItemSizeAfterZoom = estimatedItemSizeAfterZoom
+    )
+    scrollToItem(idx, offset)
+}
+
+/**
+ * Detector de gesto pinch-to-zoom con DOS dedos centrado en el centroide.
+ * Con un solo dedo no consume ningún evento, manteniendo íntegros scroll, selección, cursor y dibujo.
  */
 fun Modifier.detectTwoFingerPinchZoom(
-    currentZoomProvider: () -> Float,
-    minZoom: Float = 50f,
-    maxZoom: Float = 300f,
-    onZoomChange: (Float) -> Unit,
-    onPinchActiveChange: (Boolean) -> Unit = {}
+    onPinchStart: (initialCentroid: Offset) -> Unit,
+    onTransform: (previousCentroid: Offset, currentCentroid: Offset, zoomChange: Float) -> Unit,
+    onPinchEnd: () -> Unit
 ): Modifier = pointerInput(Unit) {
     awaitEachGesture {
         var pinching = false
+        var pastTouchSlop = false
+        var hadPinch = false
+        var accZoom = 1f
+        var accPan = Offset.Zero
+        val touchSlop = viewConfiguration.touchSlop
+
         while (true) {
-            val event = awaitPointerEvent()
+            val event = awaitPointerEvent(PointerEventPass.Initial)
             val pressedCount = event.changes.count { it.pressed }
             if (pressedCount == 0) {
                 if (pinching) {
                     pinching = false
-                    onPinchActiveChange(false)
+                    onPinchEnd()
                 }
                 break
             }
             if (pressedCount >= 2) {
-                if (!pinching) {
-                    pinching = true
-                    onPinchActiveChange(true)
+                val zoomChange = event.calculateZoom()
+                val panChange = event.calculatePan()
+                val centroidSize = event.calculateCentroidSize(useCurrent = false)
+
+                if (!pastTouchSlop) {
+                    accZoom *= zoomChange
+                    accPan += panChange
+                    val zoomMotion = abs(1f - accZoom) * centroidSize
+                    val panMotion = accPan.getDistance()
+                    if (zoomMotion > touchSlop || panMotion > touchSlop) {
+                        pastTouchSlop = true
+                    }
                 }
-                val factor = event.calculateZoom()
-                if (abs(factor - 1f) > 0.002f) {
-                    val updated = (currentZoomProvider() * factor).coerceIn(minZoom, maxZoom)
-                    onZoomChange(updated)
+
+                if (pastTouchSlop) {
+                    val currCentroid = event.calculateCentroid(useCurrent = true)
+                    val prevCentroidRaw = event.calculateCentroid(useCurrent = false)
+                    val safePrev = if (prevCentroidRaw.isSpecified) {
+                        prevCentroidRaw
+                    } else if (currCentroid.isSpecified) {
+                        currCentroid - panChange
+                    } else {
+                        Offset.Zero
+                    }
+                    if (!pinching) {
+                        pinching = true
+                        hadPinch = true
+                        onPinchStart(if (safePrev.isSpecified) safePrev else currCentroid)
+                    }
+                    if (currCentroid.isSpecified && (abs(zoomChange - 1f) > 0.0005f || panChange != Offset.Zero)) {
+                        onTransform(safePrev, currCentroid, zoomChange)
+                    }
                     event.changes.forEach { change ->
                         if (change.positionChanged()) {
                             change.consume()
                         }
                     }
                 }
-            } else if (pinching) {
-                pinching = false
-                onPinchActiveChange(false)
+            } else {
+                if (pinching) {
+                    pinching = false
+                    onPinchEnd()
+                }
+                pastTouchSlop = false
+                accZoom = 1f
+                accPan = Offset.Zero
+                if (hadPinch) {
+                    event.changes.forEach { change ->
+                        if (change.changedToUp() || change.positionChanged()) {
+                            change.consume()
+                        }
+                    }
+                }
             }
         }
     }
@@ -486,10 +772,10 @@ fun ZoomPercentageIndicatorOverlay(
 }
 
 /**
- * Aplica escala estrictamente visual (graphicsLayer) sin alterar la medición lógica del contenido ni el texto.
+ * Aplica escala visual estrictamente en capa gráfica manteniendo ancho completo del contenedor estable.
  */
 fun Modifier.visualZoomLayout(zoomScale: Float): Modifier = this.layout { measurable, constraints ->
-    val z = zoomScale.coerceIn(0.5f, 3.0f)
+    val z = zoomScale.coerceIn(0.2f, 5.0f)
     val placeable = measurable.measure(constraints)
     val scaledW = (placeable.width * z).roundToInt().coerceAtLeast(1)
     val scaledH = (placeable.height * z).roundToInt().coerceAtLeast(1)

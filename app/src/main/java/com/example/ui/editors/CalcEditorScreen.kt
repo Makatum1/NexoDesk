@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -80,16 +81,24 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -98,6 +107,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.DocumentEntity
@@ -117,6 +127,7 @@ import com.example.model.DocumentFormat
 import com.example.model.EsFormat
 import com.example.model.OfficeModule
 import com.example.model.TextAlignOption
+import com.example.ui.components.FocalZoomMath
 import com.example.ui.components.NexoDeskNotebookHeader
 import com.example.ui.components.NotebookbarRibbon
 import com.example.ui.components.OfficeColorToolbarButton
@@ -128,8 +139,10 @@ import com.example.ui.components.RibbonGroup
 import com.example.ui.components.RibbonPillButton
 import com.example.ui.components.SidebarSectionHeader
 import com.example.ui.components.ZoomPercentageIndicatorOverlay
+import com.example.ui.components.commitFocalScroll
 import com.example.ui.components.detectTwoFingerPinchZoom
 import com.example.ui.components.parseHexColor
+import com.example.ui.components.rememberFocalPinchZoomState
 import com.example.ui.components.visualZoomLayout
 import com.example.ui.theme.CalcGreen
 import com.example.ui.theme.CellHeaderBgDark
@@ -139,10 +152,18 @@ import com.example.ui.theme.GridLineDark
 import com.example.ui.theme.GridLineLight
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private val CALC_TABS = listOf("Archivo", "Inicio", "Insertar", "Datos")
 private val CALC_TEXT_COLORS = listOf("#171C24", "#107C41", "#0066CC", "#D24726", "#B91C1C", "#6D28D9")
 private val CALC_FILL_COLORS = listOf(null, "#E0F5E9", "#E3F0FF", "#FEF08A", "#FFEDD5", "#FEE2E2", "#F3E8FF")
+
+private data class CalcZoomCommit(
+    val targetScrollX: Int,
+    val targetRowIdx: Int,
+    val targetRowOffset: Int
+)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -182,11 +203,13 @@ fun CalcEditorScreen(
     val activeSheet = workbook.sheets.getOrNull(activeSheetIdx) ?: CalcSheet(name = "Hoja 1")
 
     var sidebarOpen by remember { mutableStateOf(false) }
+    val pinchZoomState = rememberFocalPinchZoomState(zoomPercent, minZoom = 50f, maxZoom = 300f)
     var isPinchingZoom by remember { mutableStateOf(false) }
     var showZoomHud by remember { mutableStateOf(false) }
-    val latestZoom by rememberUpdatedState(zoomPercent)
+    val displayZoomPercent = pinchZoomState.displayZoomPercent
+    val latestSettledZoom by rememberUpdatedState(pinchZoomState.settledZoomPercent)
 
-    LaunchedEffect(zoomPercent, isPinchingZoom) {
+    LaunchedEffect(displayZoomPercent, isPinchingZoom) {
         if (isPinchingZoom) {
             showZoomHud = true
         } else if (showZoomHud) {
@@ -428,7 +451,8 @@ fun CalcEditorScreen(
     }
 
     val horizontalScrollState = rememberScrollState()
-    val zoomScale = zoomPercent / 100f
+    val calcListState = rememberLazyListState()
+    val zoomScale = pinchZoomState.settledZoomPercent / 100f
     val rowCount = activeSheet.rowCount.coerceAtLeast(1)
     val colCount = activeSheet.colCount.coerceAtLeast(1)
     val gridLineColor = if (isDarkTheme) GridLineDark else GridLineLight
@@ -1137,14 +1161,61 @@ fun CalcEditorScreen(
                 ) {
                     if (openMenuIndex != null) onCloseMenu()
                 }
-                .detectTwoFingerPinchZoom(
-                    currentZoomProvider = { latestZoom },
-                    minZoom = 50f,
-                    maxZoom = 300f,
-                    onZoomChange = onZoomChange,
-                    onPinchActiveChange = { isPinchingZoom = it }
-                )
         ) {
+            val density = LocalDensity.current
+            val colHeaderLogicalPx = with(density) { 28.dp.toPx() }
+            val rowHeaderLogicalPx = with(density) { 42.dp.toPx() }
+            val cellHeightLogicalPx = with(density) { 30.dp.toPx() }
+            var gridViewportSize by remember { mutableStateOf(IntSize.Zero) }
+            var pendingCalcCommit by remember { mutableStateOf<CalcZoomCommit?>(null) }
+            var lastHandledZoomPercent by remember { mutableFloatStateOf(pinchZoomState.settledZoomPercent) }
+
+            LaunchedEffect(pendingCalcCommit) {
+                val commit = pendingCalcCommit ?: return@LaunchedEffect
+                withFrameNanos { }
+                horizontalScrollState.commitFocalScroll(commit.targetScrollX)
+                calcListState.scrollToItem(commit.targetRowIdx, commit.targetRowOffset)
+                pendingCalcCommit = null
+            }
+
+            LaunchedEffect(zoomPercent) {
+                val targetZoom = zoomPercent.coerceIn(50f, 300f)
+                if (pinchZoomState.isPinching || pendingCalcCommit != null || abs(targetZoom - lastHandledZoomPercent) < 0.05f) {
+                    return@LaunchedEffect
+                }
+                val oldZoom = lastHandledZoomPercent
+                lastHandledZoomPercent = targetZoom
+                val gw = gridViewportSize.width.toFloat()
+                val gh = gridViewportSize.height.toFloat()
+                if (gw <= 0f || gh <= 0f) return@LaunchedEffect
+
+                val oldScale = oldZoom / 100f
+                val newScale = targetZoom / 100f
+                val cx = gw * 0.5f
+                val cy = gh * 0.5f
+                val targetScrollX = FocalZoomMath.computeLinearTargetScroll(
+                    oldScrollPx = horizontalScrollState.value.toFloat(),
+                    oldZoomScale = oldScale,
+                    newZoomScale = newScale,
+                    oldViewportPos = cx,
+                    newViewportPos = cx,
+                    stickyHeaderOldPx = rowHeaderLogicalPx * oldScale,
+                    stickyHeaderNewPx = rowHeaderLogicalPx * newScale
+                )
+                val oldRowH = cellHeightLogicalPx * oldScale
+                val newRowH = (cellHeightLogicalPx * newScale).roundToInt().coerceAtLeast(1)
+                val oldGlobalY = calcListState.firstVisibleItemIndex * oldRowH +
+                    calcListState.firstVisibleItemScrollOffset +
+                    (cy - colHeaderLogicalPx * oldScale)
+                val docRowY = (oldGlobalY / oldScale.coerceAtLeast(0.01f)).coerceAtLeast(0f)
+                val desiredGlobalTop = (docRowY * newScale - (cy - colHeaderLogicalPx * newScale)).roundToInt().coerceAtLeast(0)
+                val targetIdx = (desiredGlobalTop / newRowH).coerceIn(0, visibleRowIndices.lastIndex.coerceAtLeast(0))
+                val targetOff = (desiredGlobalTop - targetIdx * newRowH).coerceAtLeast(0)
+                withFrameNanos { }
+                horizontalScrollState.commitFocalScroll(targetScrollX)
+                calcListState.scrollToItem(targetIdx, targetOff)
+            }
+
             Column(modifier = Modifier.fillMaxSize()) {
                 // Tarjeta interactiva de Gráfico en Canvas si está activo
                 activeSheet.chart?.let { chartSpec ->
@@ -1162,6 +1233,86 @@ fun CalcEditorScreen(
                 val cellHeight = 30.dp
                 val rowHeaderWidth = 42.dp
 
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .onSizeChanged { gridViewportSize = it }
+                        .clipToBounds()
+                        .detectTwoFingerPinchZoom(
+                            onPinchStart = { initialCentroid ->
+                                pendingCalcCommit = null
+                                pinchZoomState.startPinch(initialCentroid, latestSettledZoom)
+                                isPinchingZoom = true
+                            },
+                            onTransform = { prevCentroid, currCentroid, zoomChange ->
+                                pinchZoomState.stepPinch(prevCentroid, currCentroid, zoomChange)
+                            },
+                            onPinchEnd = {
+                                val oldZoom = pinchZoomState.baseZoomPercent
+                                val finalZoom = pinchZoomState.displayZoomPercent
+                                val ref = pinchZoomState.lastCentroid
+                                val ratio = pinchZoomState.previewRatio.coerceAtLeast(1e-4f)
+                                val q = (ref - pinchZoomState.previewOffset) / ratio
+                                val oldScale = oldZoom / 100f
+                                val newScale = finalZoom / 100f
+                                val targetScrollX = FocalZoomMath.computeLinearTargetScroll(
+                                    oldScrollPx = horizontalScrollState.value.toFloat(),
+                                    oldZoomScale = oldScale,
+                                    newZoomScale = newScale,
+                                    oldViewportPos = q.x,
+                                    newViewportPos = ref.x,
+                                    stickyHeaderOldPx = rowHeaderLogicalPx * oldScale,
+                                    stickyHeaderNewPx = rowHeaderLogicalPx * newScale
+                                )
+                                val oldRowH = cellHeightLogicalPx * oldScale
+                                val newRowH = (cellHeightLogicalPx * newScale).roundToInt().coerceAtLeast(1)
+                                val oldGlobalY = calcListState.firstVisibleItemIndex * oldRowH +
+                                    calcListState.firstVisibleItemScrollOffset +
+                                    (q.y - colHeaderLogicalPx * oldScale)
+                                val docRowY = (oldGlobalY / oldScale.coerceAtLeast(0.01f)).coerceAtLeast(0f)
+                                val desiredGlobalTop = (docRowY * newScale - (ref.y - colHeaderLogicalPx * newScale))
+                                    .roundToInt()
+                                    .coerceAtLeast(0)
+                                val targetIdx = (desiredGlobalTop / newRowH).coerceIn(0, visibleRowIndices.lastIndex.coerceAtLeast(0))
+                                val targetOff = (desiredGlobalTop - targetIdx * newRowH).coerceAtLeast(0)
+                                lastHandledZoomPercent = finalZoom
+                                pendingCalcCommit = CalcZoomCommit(
+                                    targetScrollX = targetScrollX,
+                                    targetRowIdx = targetIdx,
+                                    targetRowOffset = targetOff
+                                )
+                                pinchZoomState.isPinching = false
+                                pinchZoomState.previewRatio = 1f
+                                pinchZoomState.previewOffset = Offset.Zero
+                                isPinchingZoom = false
+                                onZoomChange(finalZoom)
+                            }
+                        )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                if (pinchZoomState.isPinching) {
+                                    scaleX = pinchZoomState.previewRatio
+                                    scaleY = pinchZoomState.previewRatio
+                                    translationX = pinchZoomState.previewOffset.x
+                                    translationY = pinchZoomState.previewOffset.y
+                                    transformOrigin = TransformOrigin(0f, 0f)
+                                } else {
+                                    val commit = pendingCalcCommit
+                                    if (commit != null) {
+                                        val clampedX = commit.targetScrollX.coerceIn(0, horizontalScrollState.maxValue.coerceAtLeast(0))
+                                        translationX = (horizontalScrollState.value - clampedX).toFloat()
+                                        val rowHPx = cellHeightLogicalPx * zoomScale
+                                        val actualGlobalY = calcListState.firstVisibleItemIndex * rowHPx + calcListState.firstVisibleItemScrollOffset
+                                        val targetGlobalY = commit.targetRowIdx * rowHPx + commit.targetRowOffset
+                                        translationY = actualGlobalY - targetGlobalY
+                                    }
+                                }
+                            }
+                    ) {
                 // Cabecera fija de columnas A - Z (escala estrictamente visual)
                 Row(
                     modifier = Modifier
@@ -1233,6 +1384,7 @@ fun CalcEditorScreen(
 
                 // Filas renderizadas con LazyColumn para rendimiento fluido y zoom visual puro
                 LazyColumn(
+                    state = calcListState,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -1380,6 +1532,8 @@ fun CalcEditorScreen(
                         }
                     }
                 }
+                }
+                }
             }
 
             // Panel lateral derecho colapsable
@@ -1493,7 +1647,7 @@ fun CalcEditorScreen(
             }
 
             ZoomPercentageIndicatorOverlay(
-                zoomPercent = zoomPercent,
+                zoomPercent = displayZoomPercent,
                 visible = showZoomHud,
                 accentColor = CalcGreen,
                 onResetZoom = { onZoomChange(100f) },
@@ -1572,7 +1726,7 @@ fun CalcEditorScreen(
         OfficeStatusBarWithZoom(
             statusText = "$columnStats • ${activeSheet.name} • .${entity.formatExtension.uppercase()}",
             accentColor = CalcGreen,
-            zoomPercent = zoomPercent,
+            zoomPercent = displayZoomPercent,
             onZoomChange = {
                 showZoomHud = true
                 onZoomChange(it)

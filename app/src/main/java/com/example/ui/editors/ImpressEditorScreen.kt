@@ -12,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -90,17 +92,26 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
@@ -108,6 +119,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.DocumentEntity
@@ -122,6 +134,7 @@ import com.example.model.SlideLayoutType
 import com.example.model.SlideThemePalette
 import com.example.model.SlideTransitionType
 import com.example.model.TextAlignOption
+import com.example.ui.components.FocalZoomMath
 import com.example.ui.components.ImpressAiAssistantDialog
 import com.example.ui.components.NexoDeskNotebookHeader
 import com.example.ui.components.NotebookbarRibbon
@@ -134,8 +147,10 @@ import com.example.ui.components.RibbonGroup
 import com.example.ui.components.RibbonPillButton
 import com.example.ui.components.SidebarSectionHeader
 import com.example.ui.components.ZoomPercentageIndicatorOverlay
+import com.example.ui.components.commitFocalScroll
 import com.example.ui.components.detectTwoFingerPinchZoom
 import com.example.ui.components.parseHexColor
+import com.example.ui.components.rememberFocalPinchZoomState
 import com.example.ui.components.visualZoomLayout
 import com.example.ui.theme.CanvasBackdropDark
 import com.example.ui.theme.CanvasBackdropLight
@@ -143,8 +158,14 @@ import com.example.ui.theme.ImpressAmber
 import com.example.ui.theme.officeFontFamilyByName
 import kotlinx.coroutines.delay
 import java.util.UUID
+import kotlin.math.abs
 
 private val IMPRESS_TABS = listOf("Archivo", "Inicio", "Insertar", "Diapositiva")
+
+private data class ImpressZoomCommit(
+    val targetScrollX: Int,
+    val targetScrollY: Int
+)
 private val IMPRESS_FONTS = listOf(
     "Roboto", "Arial", "Times New Roman", "Open Sans", "Calibri", "Verdana", "Georgia", "Courier New",
     "Inter", "Liberation Serif", "JetBrains Mono"
@@ -184,11 +205,13 @@ fun ImpressEditorScreen(
     var sidebarOpen by remember { mutableStateOf(false) }
     var notesExpanded by remember { mutableStateOf(true) }
     var isSlideshowActive by remember { mutableStateOf(false) }
+    val pinchZoomState = rememberFocalPinchZoomState(zoomPercent, minZoom = 50f, maxZoom = 300f)
     var isPinchingZoom by remember { mutableStateOf(false) }
     var showZoomHud by remember { mutableStateOf(false) }
-    val latestZoom by rememberUpdatedState(zoomPercent)
+    val displayZoomPercent = pinchZoomState.displayZoomPercent
+    val latestSettledZoom by rememberUpdatedState(pinchZoomState.settledZoomPercent)
 
-    LaunchedEffect(zoomPercent, isPinchingZoom) {
+    LaunchedEffect(displayZoomPercent, isPinchingZoom) {
         if (isPinchingZoom) {
             showZoomHud = true
         } else if (showZoomHud) {
@@ -334,7 +357,7 @@ fun ImpressEditorScreen(
     }
 
     val backdropColor = if (isDarkTheme) CanvasBackdropDark else CanvasBackdropLight
-    val zoomScale = zoomPercent / 100f
+    val zoomScale = pinchZoomState.settledZoomPercent / 100f
 
     Column(
         modifier = Modifier
@@ -882,18 +905,110 @@ fun ImpressEditorScreen(
                 // Centro: Lienzo 16:9 + Panel inferior de Notas del orador
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     // Área central del lienzo 16:9 con pinch-to-zoom de 2 dedos
-                    val useHorizontalPan = zoomPercent > 105f
+                    val stageVerticalScroll = rememberScrollState()
                     val stageHorizontalScroll = rememberScrollState()
+                    val density = LocalDensity.current
+                    val slideLogicalWPx = with(density) { 520.dp.toPx() }
+                    val slideLogicalHPx = with(density) { (520f * 9f / 16f).dp.toPx() }
+                    val stagePadPx = with(density) { 12.dp.toPx() }
+                    var stageViewportSize by remember { mutableStateOf(IntSize.Zero) }
+                    var pendingStageCommit by remember { mutableStateOf<ImpressZoomCommit?>(null) }
+                    var lastHandledZoomPercent by remember { mutableFloatStateOf(pinchZoomState.settledZoomPercent) }
+
+                    LaunchedEffect(pendingStageCommit) {
+                        val commit = pendingStageCommit ?: return@LaunchedEffect
+                        withFrameNanos { }
+                        stageHorizontalScroll.commitFocalScroll(commit.targetScrollX)
+                        stageVerticalScroll.commitFocalScroll(commit.targetScrollY)
+                        pendingStageCommit = null
+                    }
+
+                    LaunchedEffect(zoomPercent) {
+                        val targetZoom = zoomPercent.coerceIn(50f, 300f)
+                        if (pinchZoomState.isPinching || pendingStageCommit != null || abs(targetZoom - lastHandledZoomPercent) < 0.05f) {
+                            return@LaunchedEffect
+                        }
+                        val oldZoom = lastHandledZoomPercent
+                        lastHandledZoomPercent = targetZoom
+                        val sw = stageViewportSize.width.toFloat()
+                        val sh = stageViewportSize.height.toFloat()
+                        if (sw <= 0f || sh <= 0f) return@LaunchedEffect
+                        val oldScale = oldZoom / 100f
+                        val newScale = targetZoom / 100f
+                        val targetX = FocalZoomMath.computeCenteredContentTargetScroll(
+                            viewportSizePx = sw,
+                            scaledContentSizeOld = slideLogicalWPx * oldScale,
+                            symmetricPaddingPx = stagePadPx,
+                            scrollOldPx = stageHorizontalScroll.value.toFloat(),
+                            scaledContentSizeNew = slideLogicalWPx * newScale,
+                            viewportPosOld = sw * 0.5f,
+                            viewportPosNew = sw * 0.5f
+                        )
+                        val targetY = FocalZoomMath.computeCenteredContentTargetScroll(
+                            viewportSizePx = sh,
+                            scaledContentSizeOld = slideLogicalHPx * oldScale,
+                            symmetricPaddingPx = stagePadPx,
+                            scrollOldPx = stageVerticalScroll.value.toFloat(),
+                            scaledContentSizeNew = slideLogicalHPx * newScale,
+                            viewportPosOld = sh * 0.5f,
+                            viewportPosNew = sh * 0.5f
+                        )
+                        withFrameNanos { }
+                        stageHorizontalScroll.commitFocalScroll(targetX)
+                        stageVerticalScroll.commitFocalScroll(targetY)
+                    }
+
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
+                            .onSizeChanged { stageViewportSize = it }
+                            .clipToBounds()
                             .detectTwoFingerPinchZoom(
-                                currentZoomProvider = { latestZoom },
-                                minZoom = 50f,
-                                maxZoom = 300f,
-                                onZoomChange = onZoomChange,
-                                onPinchActiveChange = { isPinchingZoom = it }
+                                onPinchStart = { initialCentroid ->
+                                    pendingStageCommit = null
+                                    pinchZoomState.startPinch(initialCentroid, latestSettledZoom)
+                                    isPinchingZoom = true
+                                },
+                                onTransform = { prevCentroid, currCentroid, zoomChange ->
+                                    pinchZoomState.stepPinch(prevCentroid, currCentroid, zoomChange)
+                                },
+                                onPinchEnd = {
+                                    val oldZoom = pinchZoomState.baseZoomPercent
+                                    val finalZoom = pinchZoomState.displayZoomPercent
+                                    val ref = pinchZoomState.lastCentroid
+                                    val ratio = pinchZoomState.previewRatio.coerceAtLeast(1e-4f)
+                                    val q = (ref - pinchZoomState.previewOffset) / ratio
+                                    val sw = stageViewportSize.width.toFloat()
+                                    val sh = stageViewportSize.height.toFloat()
+                                    val oldScale = oldZoom / 100f
+                                    val newScale = finalZoom / 100f
+                                    val targetX = FocalZoomMath.computeCenteredContentTargetScroll(
+                                        viewportSizePx = sw,
+                                        scaledContentSizeOld = slideLogicalWPx * oldScale,
+                                        symmetricPaddingPx = stagePadPx,
+                                        scrollOldPx = stageHorizontalScroll.value.toFloat(),
+                                        scaledContentSizeNew = slideLogicalWPx * newScale,
+                                        viewportPosOld = q.x,
+                                        viewportPosNew = ref.x
+                                    )
+                                    val targetY = FocalZoomMath.computeCenteredContentTargetScroll(
+                                        viewportSizePx = sh,
+                                        scaledContentSizeOld = slideLogicalHPx * oldScale,
+                                        symmetricPaddingPx = stagePadPx,
+                                        scrollOldPx = stageVerticalScroll.value.toFloat(),
+                                        scaledContentSizeNew = slideLogicalHPx * newScale,
+                                        viewportPosOld = q.y,
+                                        viewportPosNew = ref.y
+                                    )
+                                    lastHandledZoomPercent = finalZoom
+                                    pendingStageCommit = ImpressZoomCommit(targetScrollX = targetX, targetScrollY = targetY)
+                                    pinchZoomState.isPinching = false
+                                    pinchZoomState.previewRatio = 1f
+                                    pinchZoomState.previewOffset = Offset.Zero
+                                    isPinchingZoom = false
+                                    onZoomChange(finalZoom)
+                                }
                             )
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
@@ -901,34 +1016,63 @@ fun ImpressEditorScreen(
                             ) {
                                 if (openMenuIndex != null) onCloseMenu()
                             }
-                            .verticalScroll(rememberScrollState())
-                            .then(if (useHorizontalPan) Modifier.horizontalScroll(stageHorizontalScroll) else Modifier)
-                            .padding(12.dp),
-                        contentAlignment = Alignment.Center
                     ) {
-                        Box(modifier = Modifier.visualZoomLayout(zoomScale)) {
-                            SlideStageCanvas(
-                                slide = activeSlide,
-                                theme = presentation.theme,
-                                selectedElementId = activeElement?.id,
-                                editable = true,
-                                onSelectElement = { selectedElementId = it },
-                                onUpdateElementText = { id, newText ->
-                                    updateActiveSlide { s ->
-                                        s.copy(elements = s.elements.map { e -> if (e.id == id) e.copy(text = newText) else e })
+                        val stageMinW = with(density) { (stageViewportSize.width / density.density - 24f).coerceAtLeast(0f).dp }
+                        val stageMinH = with(density) { (stageViewportSize.height / density.density - 24f).coerceAtLeast(0f).dp }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    if (pinchZoomState.isPinching) {
+                                        scaleX = pinchZoomState.previewRatio
+                                        scaleY = pinchZoomState.previewRatio
+                                        translationX = pinchZoomState.previewOffset.x
+                                        translationY = pinchZoomState.previewOffset.y
+                                        transformOrigin = TransformOrigin(0f, 0f)
+                                    } else {
+                                        val commit = pendingStageCommit
+                                        if (commit != null) {
+                                            val clampedX = commit.targetScrollX.coerceIn(0, stageHorizontalScroll.maxValue.coerceAtLeast(0))
+                                            val clampedY = commit.targetScrollY.coerceIn(0, stageVerticalScroll.maxValue.coerceAtLeast(0))
+                                            translationX = (stageHorizontalScroll.value - clampedX).toFloat()
+                                            translationY = (stageVerticalScroll.value - clampedY).toFloat()
+                                        }
                                     }
-                                },
-                                onDeleteElement = { id ->
-                                    updateActiveSlide { s ->
-                                        if (s.elements.size <= 1) s
-                                        else s.copy(elements = s.elements.filterNot { it.id == id })
-                                    }
-                                },
-                                modifier = Modifier
-                                    .width(520.dp)
-                                    .aspectRatio(16f / 9f)
-                                    .testTag("impress_slide_canvas")
-                            )
+                                }
+                                .verticalScroll(stageVerticalScroll)
+                                .horizontalScroll(stageHorizontalScroll)
+                                .padding(12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier.widthIn(min = stageMinW).heightIn(min = stageMinH),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(modifier = Modifier.visualZoomLayout(zoomScale)) {
+                                    SlideStageCanvas(
+                                        slide = activeSlide,
+                                        theme = presentation.theme,
+                                        selectedElementId = activeElement?.id,
+                                        editable = true,
+                                        onSelectElement = { selectedElementId = it },
+                                        onUpdateElementText = { id, newText ->
+                                            updateActiveSlide { s ->
+                                                s.copy(elements = s.elements.map { e -> if (e.id == id) e.copy(text = newText) else e })
+                                            }
+                                        },
+                                        onDeleteElement = { id ->
+                                            updateActiveSlide { s ->
+                                                if (s.elements.size <= 1) s
+                                                else s.copy(elements = s.elements.filterNot { it.id == id })
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .width(520.dp)
+                                            .aspectRatio(16f / 9f)
+                                            .testTag("impress_slide_canvas")
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -1099,7 +1243,7 @@ fun ImpressEditorScreen(
             }
 
             ZoomPercentageIndicatorOverlay(
-                zoomPercent = zoomPercent,
+                zoomPercent = displayZoomPercent,
                 visible = showZoomHud,
                 accentColor = ImpressAmber,
                 onResetZoom = { onZoomChange(100f) },
@@ -1113,7 +1257,7 @@ fun ImpressEditorScreen(
         OfficeStatusBarWithZoom(
             statusText = "Diapositiva ${safeSlideIdx + 1} de ${presentation.slides.size} • ${presentation.theme.spanishName} • Transición: ${activeSlide.transition.spanishLabel}",
             accentColor = ImpressAmber,
-            zoomPercent = zoomPercent,
+            zoomPercent = displayZoomPercent,
             onZoomChange = {
                 showZoomHud = true
                 onZoomChange(it)
@@ -1368,41 +1512,93 @@ private fun PresentationSlideshowOverlay(
 ) {
     var currentIdx by remember { mutableIntStateOf(initialIndex.coerceIn(0, (presentation.slides.size - 1).coerceAtLeast(0))) }
     val currentSlide = presentation.slides[currentIdx]
+    var slideScale by remember(currentIdx) { mutableFloatStateOf(1f) }
+    var slideOffset by remember(currentIdx) { mutableStateOf(Offset.Zero) }
+    var stageBoxSize by remember { mutableStateOf(IntSize.Zero) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF0A0C10))
             .statusBarsPadding()
+            .onSizeChanged { stageBoxSize = it }
+            .clipToBounds()
+            .detectTwoFingerPinchZoom(
+                onPinchStart = { },
+                onTransform = { prevCentroid, currCentroid, zoomChange ->
+                    val (newScale, newOffset) = FocalZoomMath.stepFocalTransform(
+                        currentRatio = slideScale,
+                        currentOffset = slideOffset,
+                        previousCentroid = prevCentroid,
+                        currentCentroid = currCentroid,
+                        zoomChange = zoomChange,
+                        minRatio = 1f,
+                        maxRatio = 4f
+                    )
+                    slideScale = newScale
+                    slideOffset = if (newScale <= 1.01f) Offset.Zero else newOffset
+                },
+                onPinchEnd = {
+                    if (slideScale <= 1.01f) {
+                        slideScale = 1f
+                        slideOffset = Offset.Zero
+                    }
+                }
+            )
+            .pointerInput(currentIdx, slideScale) {
+                if (slideScale > 1.02f) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        val minX = (stageBoxSize.width * (1f - slideScale)).coerceAtMost(0f)
+                        val minY = (stageBoxSize.height * (1f - slideScale)).coerceAtMost(0f)
+                        slideOffset = Offset(
+                            x = (slideOffset.x + dragAmount.x).coerceIn(minX, 0f),
+                            y = (slideOffset.y + dragAmount.y).coerceIn(minY, 0f)
+                        )
+                    }
+                }
+            }
             .testTag("impress_slideshow_overlay")
     ) {
-        AnimatedContent(
-            targetState = currentIdx,
-            transitionSpec = {
-                when (presentation.slides[targetState].transition) {
-                    SlideTransitionType.NONE -> fadeIn(initialAlpha = 1f) togetherWith fadeOut(targetAlpha = 1f)
-                    SlideTransitionType.FADE -> fadeIn() togetherWith fadeOut()
-                    SlideTransitionType.SLIDE -> slideInHorizontally { it } togetherWith slideOutHorizontally { -it }
-                }
-            },
-            label = "slide_transition",
+        Box(
             modifier = Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth()
-                .padding(16.dp)
-        ) { idx ->
-            SlideStageCanvas(
-                slide = presentation.slides[idx],
-                theme = presentation.theme,
-                selectedElementId = null,
-                editable = false,
-                onSelectElement = {},
-                onUpdateElementText = { _, _ -> },
-                onDeleteElement = {},
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = slideScale
+                    scaleY = slideScale
+                    translationX = slideOffset.x
+                    translationY = slideOffset.y
+                    transformOrigin = TransformOrigin(0f, 0f)
+                }
+        ) {
+            AnimatedContent(
+                targetState = currentIdx,
+                transitionSpec = {
+                    when (presentation.slides[targetState].transition) {
+                        SlideTransitionType.NONE -> fadeIn(initialAlpha = 1f) togetherWith fadeOut(targetAlpha = 1f)
+                        SlideTransitionType.FADE -> fadeIn() togetherWith fadeOut()
+                        SlideTransitionType.SLIDE -> slideInHorizontally { it } togetherWith slideOutHorizontally { -it }
+                    }
+                },
+                label = "slide_transition",
                 modifier = Modifier
+                    .align(Alignment.Center)
                     .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-            )
+                    .padding(16.dp)
+            ) { idx ->
+                SlideStageCanvas(
+                    slide = presentation.slides[idx],
+                    theme = presentation.theme,
+                    selectedElementId = null,
+                    editable = false,
+                    onSelectElement = {},
+                    onUpdateElementText = { _, _ -> },
+                    onDeleteElement = {},
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                )
+            }
         }
 
         // Controles de proyección inferior
