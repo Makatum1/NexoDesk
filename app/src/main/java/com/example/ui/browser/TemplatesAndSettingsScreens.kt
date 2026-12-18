@@ -266,7 +266,7 @@ fun SettingsScreen(
                             color = NexoOrange
                         )
                         Text(
-                            "Compatible con Microsoft Office (DOCX, XLSX, PPTX) y OpenDocument (ODT, ODS, ODP).",
+                            "Compatible con Word (DOC/DOCX/RTF/TXT), Excel (XLS/XLSX/CSV) y PowerPoint (PPT/PPTX/PPSX), además de ODF.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

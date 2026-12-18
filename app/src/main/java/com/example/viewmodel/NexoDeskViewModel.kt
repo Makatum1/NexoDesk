@@ -1044,11 +1044,11 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun importExternalUri(uri: Uri) {
+    fun importExternalUri(uri: Uri, expectedModule: OfficeModule? = null) {
         viewModelScope.launch {
             _isLoading.value = true
             runCatching {
-                val imported = repository.importFromUri(uri)
+                val imported = repository.importFromUri(uri, expectedModule)
                 _snackbarMessage.value = "Archivo importado: ${imported.title}.${imported.formatExtension}"
                 openDocument(imported)
             }.onFailure {
@@ -1153,26 +1153,64 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
     fun saveActiveDocument(silent: Boolean = false) {
         viewModelScope.launch {
             runCatching {
+                val preferOdf = settingsFlow.value.preferOdfFormat
+                var upgradedFromExt: String? = null
+                var upgradedToExt: String? = null
                 when (val screen = _activeScreen.value) {
                     is ActiveScreen.WriterEditor -> {
                         val doc = _writerDoc.value ?: return@launch
-                        val updated = repository.saveWriterDocument(screen.entity, doc)
+                        val targetFmt = if (screen.entity.format.supportsDirectWrite) {
+                            screen.entity.format
+                        } else {
+                            upgradedFromExt = screen.entity.formatExtension
+                            DocumentFormat.defaultFormatFor(OfficeModule.WRITER, preferOdf).also {
+                                upgradedToExt = it.extension
+                            }
+                        }
+                        val updated = repository.saveWriterDocument(screen.entity, doc.copy(format = targetFmt), targetFmt)
+                        _writerDoc.value = doc.copy(format = targetFmt)
                         _activeScreen.value = ActiveScreen.WriterEditor(updated)
                     }
                     is ActiveScreen.CalcEditor -> {
                         val wb = _calcWorkbook.value ?: return@launch
-                        val updated = repository.saveCalcWorkbook(screen.entity, wb)
+                        val targetFmt = if (screen.entity.format.supportsDirectWrite) {
+                            screen.entity.format
+                        } else {
+                            upgradedFromExt = screen.entity.formatExtension
+                            DocumentFormat.defaultFormatFor(OfficeModule.CALC, preferOdf).also {
+                                upgradedToExt = it.extension
+                            }
+                        }
+                        val updated = repository.saveCalcWorkbook(screen.entity, wb.copy(format = targetFmt), targetFmt)
+                        _calcWorkbook.value = wb.copy(format = targetFmt)
                         _activeScreen.value = ActiveScreen.CalcEditor(updated)
                     }
                     is ActiveScreen.ImpressEditor -> {
                         val pres = _impressPresentation.value ?: return@launch
-                        val updated = repository.saveImpressPresentation(screen.entity, pres)
+                        val targetFmt = if (screen.entity.format.supportsDirectWrite) {
+                            screen.entity.format
+                        } else {
+                            upgradedFromExt = screen.entity.formatExtension
+                            DocumentFormat.defaultFormatFor(OfficeModule.IMPRESS, preferOdf).also {
+                                upgradedToExt = it.extension
+                            }
+                        }
+                        val updated = repository.saveImpressPresentation(screen.entity, pres.copy(format = targetFmt), targetFmt)
+                        _impressPresentation.value = pres.copy(format = targetFmt)
                         _activeScreen.value = ActiveScreen.ImpressEditor(updated)
                     }
                     else -> return@launch
                 }
                 _hasUnsavedChanges.value = false
-                if (!silent) _snackbarMessage.value = "Documento guardado correctamente"
+                if (!silent) {
+                    val fromExt = upgradedFromExt
+                    val toExt = upgradedToExt
+                    _snackbarMessage.value = if (fromExt != null && toExt != null) {
+                        "Guardado en formato editable .${toExt.uppercase()} (desde .${fromExt.uppercase()})"
+                    } else {
+                        "Documento guardado correctamente"
+                    }
+                }
             }.onFailure {
                 _snackbarMessage.value = "Error al guardar: ${it.localizedMessage}"
             }

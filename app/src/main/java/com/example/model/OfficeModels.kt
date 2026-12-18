@@ -30,27 +30,194 @@ enum class DocumentFormat(
     val mimeType: String,
     val module: OfficeModule,
     val spanishDescription: String,
-    val isOdf: Boolean
+    val isOdf: Boolean,
+    val supportsDirectWrite: Boolean = false,
+    val showInCreateDialog: Boolean = false,
+    val showInSaveAsDialog: Boolean = false
 ) {
-    ODT(
-        extension = "odt",
-        mimeType = "application/vnd.oasis.opendocument.text",
-        module = OfficeModule.WRITER,
-        spanishDescription = "Texto OpenDocument (.odt)",
-        isOdf = true
-    ),
+    // ==================== WRITER (Word / Texto / OpenDocument) ====================
     DOCX(
         extension = "docx",
         mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         module = OfficeModule.WRITER,
         spanishDescription = "Documento de Word (.docx)",
+        isOdf = false,
+        supportsDirectWrite = true,
+        showInCreateDialog = true,
+        showInSaveAsDialog = true
+    ),
+    DOCM(
+        extension = "docm",
+        mimeType = "application/vnd.ms-word.document.macroenabled.12",
+        module = OfficeModule.WRITER,
+        spanishDescription = "Word habilitado para macros (.docm)",
         isOdf = false
+    ),
+    DOTX(
+        extension = "dotx",
+        mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        module = OfficeModule.WRITER,
+        spanishDescription = "Plantilla de Word (.dotx)",
+        isOdf = false
+    ),
+    DOTM(
+        extension = "dotm",
+        mimeType = "application/vnd.ms-word.template.macroenabled.12",
+        module = OfficeModule.WRITER,
+        spanishDescription = "Plantilla de Word con macros (.dotm)",
+        isOdf = false
+    ),
+    DOC(
+        extension = "doc",
+        mimeType = "application/msword",
+        module = OfficeModule.WRITER,
+        spanishDescription = "Documento de Word 97-2003 (.doc)",
+        isOdf = false
+    ),
+    DOT(
+        extension = "dot",
+        mimeType = "application/msword",
+        module = OfficeModule.WRITER,
+        spanishDescription = "Plantilla de Word 97-2003 (.dot)",
+        isOdf = false
+    ),
+    ODT(
+        extension = "odt",
+        mimeType = "application/vnd.oasis.opendocument.text",
+        module = OfficeModule.WRITER,
+        spanishDescription = "Texto OpenDocument (.odt)",
+        isOdf = true,
+        supportsDirectWrite = true,
+        showInCreateDialog = true,
+        showInSaveAsDialog = true
+    ),
+    OTT(
+        extension = "ott",
+        mimeType = "application/vnd.oasis.opendocument.text-template",
+        module = OfficeModule.WRITER,
+        spanishDescription = "Plantilla OpenDocument (.ott)",
+        isOdf = true
+    ),
+    RTF(
+        extension = "rtf",
+        mimeType = "application/rtf",
+        module = OfficeModule.WRITER,
+        spanishDescription = "Texto enriquecido (.rtf)",
+        isOdf = false,
+        supportsDirectWrite = true,
+        showInCreateDialog = true,
+        showInSaveAsDialog = true
     ),
     TXT(
         extension = "txt",
         mimeType = "text/plain",
         module = OfficeModule.WRITER,
         spanishDescription = "Texto sin formato (.txt)",
+        isOdf = false,
+        supportsDirectWrite = true,
+        showInCreateDialog = true,
+        showInSaveAsDialog = true
+    ),
+    LOG(
+        extension = "log",
+        mimeType = "text/plain",
+        module = OfficeModule.WRITER,
+        spanishDescription = "Archivo de texto (.log)",
+        isOdf = false,
+        supportsDirectWrite = true
+    ),
+    MD(
+        extension = "md",
+        mimeType = "text/markdown",
+        module = OfficeModule.WRITER,
+        spanishDescription = "Documento Markdown (.md)",
+        isOdf = false,
+        supportsDirectWrite = true,
+        showInSaveAsDialog = true
+    ),
+    HTML(
+        extension = "html",
+        mimeType = "text/html",
+        module = OfficeModule.WRITER,
+        spanishDescription = "Documento HTML (.html)",
+        isOdf = false,
+        supportsDirectWrite = true,
+        showInSaveAsDialog = true
+    ),
+    HTM(
+        extension = "htm",
+        mimeType = "text/html",
+        module = OfficeModule.WRITER,
+        spanishDescription = "Documento HTML (.htm)",
+        isOdf = false,
+        supportsDirectWrite = true
+    ),
+    MHT(
+        extension = "mht",
+        mimeType = "message/rfc822",
+        module = OfficeModule.WRITER,
+        spanishDescription = "Archivo web MHTML (.mht)",
+        isOdf = false
+    ),
+    XML(
+        extension = "xml",
+        mimeType = "application/xml",
+        module = OfficeModule.WRITER,
+        spanishDescription = "Documento XML (.xml)",
+        isOdf = false
+    ),
+
+    // ==================== CALC (Excel / Hojas de cálculo / OpenDocument) ====================
+    XLSX(
+        extension = "xlsx",
+        mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        module = OfficeModule.CALC,
+        spanishDescription = "Libro de Excel (.xlsx)",
+        isOdf = false,
+        supportsDirectWrite = true,
+        showInCreateDialog = true,
+        showInSaveAsDialog = true
+    ),
+    XLSM(
+        extension = "xlsm",
+        mimeType = "application/vnd.ms-excel.sheet.macroenabled.12",
+        module = OfficeModule.CALC,
+        spanishDescription = "Excel habilitado para macros (.xlsm)",
+        isOdf = false
+    ),
+    XLTX(
+        extension = "xltx",
+        mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+        module = OfficeModule.CALC,
+        spanishDescription = "Plantilla de Excel (.xltx)",
+        isOdf = false
+    ),
+    XLTM(
+        extension = "xltm",
+        mimeType = "application/vnd.ms-excel.template.macroenabled.12",
+        module = OfficeModule.CALC,
+        spanishDescription = "Plantilla de Excel con macros (.xltm)",
+        isOdf = false
+    ),
+    XLSB(
+        extension = "xlsb",
+        mimeType = "application/vnd.ms-excel.sheet.binary.macroenabled.12",
+        module = OfficeModule.CALC,
+        spanishDescription = "Libro binario de Excel (.xlsb)",
+        isOdf = false
+    ),
+    XLS(
+        extension = "xls",
+        mimeType = "application/vnd.ms-excel",
+        module = OfficeModule.CALC,
+        spanishDescription = "Libro de Excel 97-2003 (.xls)",
+        isOdf = false
+    ),
+    XLT(
+        extension = "xlt",
+        mimeType = "application/vnd.ms-excel",
+        module = OfficeModule.CALC,
+        spanishDescription = "Plantilla de Excel 97-2003 (.xlt)",
         isOdf = false
     ),
     ODS(
@@ -58,20 +225,105 @@ enum class DocumentFormat(
         mimeType = "application/vnd.oasis.opendocument.spreadsheet",
         module = OfficeModule.CALC,
         spanishDescription = "Hoja de cálculo OpenDocument (.ods)",
-        isOdf = true
+        isOdf = true,
+        supportsDirectWrite = true,
+        showInCreateDialog = true,
+        showInSaveAsDialog = true
     ),
-    XLSX(
-        extension = "xlsx",
-        mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    OTS(
+        extension = "ots",
+        mimeType = "application/vnd.oasis.opendocument.spreadsheet-template",
         module = OfficeModule.CALC,
-        spanishDescription = "Libro de Excel (.xlsx)",
-        isOdf = false
+        spanishDescription = "Plantilla OpenDocument (.ots)",
+        isOdf = true
     ),
     CSV(
         extension = "csv",
         mimeType = "text/csv",
         module = OfficeModule.CALC,
         spanishDescription = "Valores separados por comas (.csv)",
+        isOdf = false,
+        supportsDirectWrite = true,
+        showInCreateDialog = true,
+        showInSaveAsDialog = true
+    ),
+    TSV(
+        extension = "tsv",
+        mimeType = "text/tab-separated-values",
+        module = OfficeModule.CALC,
+        spanishDescription = "Valores separados por tabulaciones (.tsv)",
+        isOdf = false,
+        supportsDirectWrite = true,
+        showInSaveAsDialog = true
+    ),
+
+    // ==================== IMPRESS (PowerPoint / Presentaciones / OpenDocument) ====================
+    PPTX(
+        extension = "pptx",
+        mimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        module = OfficeModule.IMPRESS,
+        spanishDescription = "Presentación de PowerPoint (.pptx)",
+        isOdf = false,
+        supportsDirectWrite = true,
+        showInCreateDialog = true,
+        showInSaveAsDialog = true
+    ),
+    PPTM(
+        extension = "pptm",
+        mimeType = "application/vnd.ms-powerpoint.presentation.macroenabled.12",
+        module = OfficeModule.IMPRESS,
+        spanishDescription = "PowerPoint con macros (.pptm)",
+        isOdf = false
+    ),
+    POTX(
+        extension = "potx",
+        mimeType = "application/vnd.openxmlformats-officedocument.presentationml.template",
+        module = OfficeModule.IMPRESS,
+        spanishDescription = "Plantilla de PowerPoint (.potx)",
+        isOdf = false
+    ),
+    POTM(
+        extension = "potm",
+        mimeType = "application/vnd.ms-powerpoint.template.macroenabled.12",
+        module = OfficeModule.IMPRESS,
+        spanishDescription = "Plantilla PowerPoint con macros (.potm)",
+        isOdf = false
+    ),
+    PPSX(
+        extension = "ppsx",
+        mimeType = "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+        module = OfficeModule.IMPRESS,
+        spanishDescription = "Pase de diapositivas PowerPoint (.ppsx)",
+        isOdf = false,
+        supportsDirectWrite = true,
+        showInSaveAsDialog = true
+    ),
+    PPSM(
+        extension = "ppsm",
+        mimeType = "application/vnd.ms-powerpoint.slideshow.macroenabled.12",
+        module = OfficeModule.IMPRESS,
+        spanishDescription = "Pase de diapositivas con macros (.ppsm)",
+        isOdf = false
+    ),
+    PPT(
+        extension = "ppt",
+        mimeType = "application/vnd.ms-powerpoint",
+        module = OfficeModule.IMPRESS,
+        spanishDescription = "Presentación PowerPoint 97-2003 (.ppt)",
+        isOdf = false
+    ),
+    POT(
+        extension = "pot",
+        mimeType = "application/vnd.ms-powerpoint",
+        module = OfficeModule.IMPRESS,
+        spanishDescription = "Plantilla PowerPoint 97-2003 (.pot)",
+        isOdf = false
+    ),
+    PPS(
+        extension = "pps",
+        mimeType = "application/vnd.ms-powerpoint",
+        module = OfficeModule.IMPRESS,
+        spanishDescription = "Pase PowerPoint 97-2003 (.pps)",
         isOdf = false
     ),
     ODP(
@@ -79,15 +331,20 @@ enum class DocumentFormat(
         mimeType = "application/vnd.oasis.opendocument.presentation",
         module = OfficeModule.IMPRESS,
         spanishDescription = "Presentación OpenDocument (.odp)",
+        isOdf = true,
+        supportsDirectWrite = true,
+        showInCreateDialog = true,
+        showInSaveAsDialog = true
+    ),
+    OTP(
+        extension = "otp",
+        mimeType = "application/vnd.oasis.opendocument.presentation-template",
+        module = OfficeModule.IMPRESS,
+        spanishDescription = "Plantilla OpenDocument (.otp)",
         isOdf = true
     ),
-    PPTX(
-        extension = "pptx",
-        mimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        module = OfficeModule.IMPRESS,
-        spanishDescription = "Presentación de PowerPoint (.pptx)",
-        isOdf = false
-    ),
+
+    // ==================== PDF ====================
     PDF(
         extension = "pdf",
         mimeType = "application/pdf",
@@ -97,15 +354,52 @@ enum class DocumentFormat(
     );
 
     companion object {
+        private val extensionAliases = mapOf(
+            "mhtml" to MHT,
+            "markdown" to MD,
+            "mdown" to MD,
+            "xhtml" to HTML,
+            "text" to TXT,
+            "asc" to TXT,
+            "wps" to DOC,
+            "wpt" to DOT,
+            "xlam" to XLSM,
+            "xla" to XLT,
+            "slk" to CSV,
+            "prn" to TXT,
+            "ppam" to PPTM,
+            "ppa" to PPT,
+            "fodt" to ODT,
+            "fods" to ODS,
+            "fodp" to ODP
+        )
+
         fun defaultFormatFor(module: OfficeModule, useOdfByDefault: Boolean): DocumentFormat =
             if (useOdfByDefault) module.defaultOdfFormat else module.defaultMsFormat
 
         fun defaultExtensionFor(module: OfficeModule, useOdfByDefault: Boolean): String =
             defaultFormatFor(module, useOdfByDefault).extension
 
-        fun fromExtension(ext: String): DocumentFormat {
+        fun creatableFormatsFor(module: OfficeModule): List<DocumentFormat> =
+            entries.filter { it.module == module && it != PDF && it.showInCreateDialog }
+
+        fun writableFormatsFor(module: OfficeModule): List<DocumentFormat> =
+            entries.filter { it.module == module && it != PDF && it.showInSaveAsDialog }
+
+        fun fromExtensionOrNull(ext: String): DocumentFormat? {
             val clean = ext.trim().lowercase().removePrefix(".")
-            return entries.firstOrNull { it.extension == clean } ?: DOCX
+            if (clean.isEmpty()) return null
+            return entries.firstOrNull { it.extension == clean } ?: extensionAliases[clean]
+        }
+
+        fun fromExtension(ext: String): DocumentFormat {
+            return fromExtensionOrNull(ext) ?: DOCX
+        }
+
+        fun fromFileNameOrNull(fileName: String): DocumentFormat? {
+            val ext = fileName.substringAfterLast('.', "")
+            if (ext == fileName || ext.isBlank()) return null
+            return fromExtensionOrNull(ext)
         }
 
         fun fromFileName(fileName: String): DocumentFormat {
@@ -113,18 +407,90 @@ enum class DocumentFormat(
             return fromExtension(ext)
         }
 
-        fun supportedMimeTypes(): Array<String> = arrayOf(
-            PDF.mimeType,
-            ODT.mimeType,
-            DOCX.mimeType,
-            TXT.mimeType,
-            ODS.mimeType,
-            XLSX.mimeType,
-            CSV.mimeType,
-            ODP.mimeType,
-            PPTX.mimeType,
-            "application/octet-stream"
-        )
+        fun fromMimeTypeOrNull(mime: String, expectedModule: OfficeModule? = null): DocumentFormat? {
+            val clean = mime.substringBefore(';').trim().lowercase()
+            if (clean.isBlank() || clean == "application/octet-stream" || clean == "*/*") return null
+            return when (clean) {
+                "text/rtf", "application/x-rtf", "application/rtf" -> RTF
+                "text/comma-separated-values", "application/csv", "application/x-csv", "text/csv" -> CSV
+                "text/tab-separated-values", "application/tab-separated-values" -> TSV
+                "text/markdown", "text/x-markdown" -> MD
+                "text/html", "application/xhtml+xml" -> HTML
+                "message/rfc822", "multipart/related", "application/x-mimearchive" -> MHT
+                "text/xml", "application/xml" -> XML
+                "application/vnd.ms-excel" -> XLS
+                "application/vnd.ms-powerpoint" -> PPT
+                "application/msword" -> DOC
+                "text/plain" -> if (expectedModule == OfficeModule.CALC) CSV else TXT
+                else -> entries.firstOrNull { it.mimeType.equals(clean, ignoreCase = true) }
+            }
+        }
+
+        fun supportedMimeTypesFor(module: OfficeModule): Array<String> = when (module) {
+            OfficeModule.WRITER -> arrayOf(
+                DOCX.mimeType,
+                DOCM.mimeType,
+                DOTX.mimeType,
+                DOTM.mimeType,
+                DOC.mimeType,
+                ODT.mimeType,
+                OTT.mimeType,
+                RTF.mimeType,
+                "text/rtf",
+                "application/x-rtf",
+                TXT.mimeType,
+                MD.mimeType,
+                "text/x-markdown",
+                HTML.mimeType,
+                "application/xhtml+xml",
+                MHT.mimeType,
+                "multipart/related",
+                XML.mimeType,
+                "text/xml",
+                "application/octet-stream"
+            )
+            OfficeModule.CALC -> arrayOf(
+                XLSX.mimeType,
+                XLSM.mimeType,
+                XLTX.mimeType,
+                XLTM.mimeType,
+                XLSB.mimeType,
+                XLS.mimeType,
+                "application/x-excel",
+                "application/x-msexcel",
+                ODS.mimeType,
+                OTS.mimeType,
+                CSV.mimeType,
+                "text/comma-separated-values",
+                "application/csv",
+                TSV.mimeType,
+                "text/xml",
+                XML.mimeType,
+                "application/octet-stream"
+            )
+            OfficeModule.IMPRESS -> arrayOf(
+                PPTX.mimeType,
+                PPTM.mimeType,
+                POTX.mimeType,
+                POTM.mimeType,
+                PPSX.mimeType,
+                PPSM.mimeType,
+                PPT.mimeType,
+                "application/mspowerpoint",
+                "application/powerpoint",
+                "application/x-mspowerpoint",
+                ODP.mimeType,
+                OTP.mimeType,
+                "application/octet-stream"
+            )
+        }
+
+        fun supportedMimeTypes(): Array<String> = (
+            listOf(PDF.mimeType, "image/*") +
+                supportedMimeTypesFor(OfficeModule.WRITER) +
+                supportedMimeTypesFor(OfficeModule.CALC) +
+                supportedMimeTypesFor(OfficeModule.IMPRESS)
+            ).distinct().toTypedArray()
     }
 }
 

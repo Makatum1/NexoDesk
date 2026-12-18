@@ -28,10 +28,31 @@ object CalcCodec {
     }
 
     fun read(input: InputStream, title: String, format: DocumentFormat): CalcWorkbook {
+        val bytes = input.readBytes()
         return when (format) {
-            DocumentFormat.XLSX -> readXlsx(input, title)
-            DocumentFormat.ODS -> readOds(input, title)
-            else -> readCsv(input, title, format)
+            DocumentFormat.XLSX, DocumentFormat.XLSM, DocumentFormat.XLTX, DocumentFormat.XLTM -> {
+                if (OfficeFormatSniffer.isZipSignature(bytes)) {
+                    readXlsx(ByteArrayInputStream(bytes), title).copy(format = format)
+                } else {
+                    LegacyExcelCodec.readLegacyXls(bytes, title, format)
+                }
+            }
+            DocumentFormat.XLSB -> {
+                if (OfficeFormatSniffer.isZipSignature(bytes)) {
+                    val entries = WriterCodec.readZipEntries(ByteArrayInputStream(bytes))
+                    LegacyExcelCodec.readXlsb(entries, title, format)
+                } else {
+                    LegacyExcelCodec.readLegacyXls(bytes, title, format)
+                }
+            }
+            DocumentFormat.XLS, DocumentFormat.XLT -> LegacyExcelCodec.readLegacyXls(bytes, title, format)
+            DocumentFormat.ODS, DocumentFormat.OTS -> readOds(ByteArrayInputStream(bytes), title).copy(format = format)
+            DocumentFormat.XML -> {
+                val xml = OfficeFormatSniffer.decodeTextSmart(bytes)
+                HtmlMhtAndMarkdownCodec.readSpreadsheetMlXml(xml, title, format)
+                    ?: readCsvBytes(bytes, title, format)
+            }
+            else -> readCsvBytes(bytes, title, format)
         }
     }
 
@@ -44,18 +65,25 @@ object CalcCodec {
 
     fun write(workbook: CalcWorkbook, output: OutputStream) {
         when (workbook.format) {
-            DocumentFormat.XLSX -> writeXlsx(workbook, output)
-            DocumentFormat.ODS -> writeOds(workbook, output)
-            else -> writeCsv(workbook, output)
+            DocumentFormat.XLSX, DocumentFormat.XLSM, DocumentFormat.XLTX, DocumentFormat.XLTM -> writeXlsx(workbook, output)
+            DocumentFormat.ODS, DocumentFormat.OTS -> writeOds(workbook, output)
+            DocumentFormat.TSV -> writeDelimited(workbook, output, '\t')
+            else -> writeDelimited(workbook, output, ';')
         }
     }
 
-    // ==================== CSV ====================
+    // ==================== CSV / TSV ====================
 
-    private fun readCsv(input: InputStream, title: String, format: DocumentFormat): CalcWorkbook {
-        val text = input.bufferedReader(StandardCharsets.UTF_8).readText()
+    private fun readCsvBytes(bytes: ByteArray, title: String, format: DocumentFormat): CalcWorkbook {
+        val text = OfficeFormatSniffer.decodeTextSmart(bytes)
         val lines = text.lines().filter { it.isNotEmpty() }
-        val delimiter = if (lines.firstOrNull()?.contains(';') == true && !lines.first().contains(',')) ';' else ','
+        val firstLine = lines.firstOrNull().orEmpty()
+        val delimiter = when {
+            format == DocumentFormat.TSV -> '\t'
+            firstLine.contains('\t') && !firstLine.contains(';') && !firstLine.contains(',') -> '\t'
+            firstLine.contains(';') && !firstLine.contains(',') -> ';'
+            else -> ','
+        }
         val cells = mutableMapOf<CellCoord, CalcCell>()
         var maxCol = 10
         lines.forEachIndexed { r, line ->
@@ -65,7 +93,7 @@ object CalcCodec {
                 if (value.isNotEmpty()) {
                     cells[CellCoord(r, c)] = CalcCell(
                         rawInput = value,
-                        style = CellStyle(bold = r == 0)
+                        style = CellStyle(bold = r == 0 && FormulaEngine.parseNumber(value) == null)
                     )
                 }
             }
@@ -110,7 +138,7 @@ object CalcCodec {
         return result
     }
 
-    private fun writeCsv(workbook: CalcWorkbook, output: OutputStream) {
+    private fun writeDelimited(workbook: CalcWorkbook, output: OutputStream, delimiter: Char) {
         val sheet = workbook.sheets.getOrNull(workbook.activeSheetIndex) ?: workbook.sheets.firstOrNull() ?: return
         val maxRow = sheet.cells.keys.maxOfOrNull { it.row } ?: 0
         val maxCol = sheet.cells.keys.maxOfOrNull { it.col } ?: 0
@@ -118,11 +146,11 @@ object CalcCodec {
         for (r in 0..maxRow) {
             val rowVals = (0..maxCol).map { c ->
                 val v = FormulaEngine.evaluateCell(sheet, CellCoord(r, c)).displayValue
-                if (v.contains(';') || v.contains(',') || v.contains('"') || v.contains('\n')) {
+                if (v.contains(delimiter) || v.contains(';') || v.contains(',') || v.contains('"') || v.contains('\n')) {
                     "\"${v.replace("\"", "\"\"")}\""
                 } else v
             }
-            sb.append(rowVals.joinToString(";")).append('\n')
+            sb.append(rowVals.joinToString(delimiter.toString())).append('\n')
         }
         output.write(sb.toString().toByteArray(StandardCharsets.UTF_8))
     }
@@ -139,8 +167,8 @@ object CalcCodec {
 
         val sheets = mutableListOf<CalcSheet>()
         sheetMeta.forEachIndexed { idx, (name, rId) ->
-            val target = relTargets[rId] ?: "worksheets/sheet${idx + 1}.xml"
-            val fullPath = if (target.startsWith("xl/")) target else "xl/${target.removePrefix("/")}"
+            val target = (relTargets[rId] ?: "worksheets/sheet${idx + 1}.xml").removePrefix("/")
+            val fullPath = if (target.startsWith("xl/")) target else "xl/$target"
             val sheetBytes = entries[fullPath] ?: entries["xl/worksheets/sheet${idx + 1}.xml"]
             val cells = if (sheetBytes != null) parseXlsxSheet(sheetBytes, sharedStrings) else emptyMap()
             val maxRow = maxOf(50, (cells.keys.maxOfOrNull { it.row } ?: 0) + 12)
@@ -161,20 +189,25 @@ object CalcCodec {
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
         parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
         var inSi = false
+        var inRPh = false
         val cur = StringBuilder()
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
                 XmlPullParser.START_TAG -> {
                     when (WriterCodec.localName(parser.name)) {
-                        "si" -> { inSi = true; cur.clear() }
-                        "t" -> if (inSi) cur.append(parser.nextText())
+                        "si" -> { inSi = true; inRPh = false; cur.clear() }
+                        "rPh" -> inRPh = true
+                        "t" -> if (inSi && !inRPh) cur.append(parser.nextText())
                     }
                 }
                 XmlPullParser.END_TAG -> {
-                    if (WriterCodec.localName(parser.name) == "si") {
-                        list.add(cur.toString())
-                        inSi = false
+                    when (WriterCodec.localName(parser.name)) {
+                        "rPh" -> inRPh = false
+                        "si" -> {
+                            list.add(cur.toString())
+                            inSi = false
+                        }
                     }
                 }
             }
@@ -223,6 +256,8 @@ object CalcCodec {
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
         parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
 
+        var currentRowIdx = 0
+        var sequentialCol = 0
         var currentCoord: CellCoord? = null
         var cellType = ""
         var styleIdx = 0
@@ -235,8 +270,16 @@ object CalcCodec {
             when (event) {
                 XmlPullParser.START_TAG -> {
                     when (WriterCodec.localName(parser.name)) {
+                        "row" -> {
+                            currentRowIdx = WriterCodec.attrValue(parser, "r").toIntOrNull()?.minus(1)?.coerceAtLeast(0)
+                                ?: currentRowIdx
+                            sequentialCol = 0
+                        }
                         "c" -> {
-                            currentCoord = CellCoord.parseA1(WriterCodec.attrValue(parser, "r"))
+                            val explicitRef = WriterCodec.attrValue(parser, "r")
+                            val coord = CellCoord.parseA1(explicitRef) ?: CellCoord(currentRowIdx, sequentialCol)
+                            currentCoord = coord
+                            sequentialCol = coord.col + 1
                             cellType = WriterCodec.attrValue(parser, "t")
                             styleIdx = WriterCodec.attrValue(parser, "s").toIntOrNull() ?: 0
                             formulaText = null
@@ -249,30 +292,38 @@ object CalcCodec {
                     }
                 }
                 XmlPullParser.END_TAG -> {
-                    if (WriterCodec.localName(parser.name) == "c") {
-                        val coord = currentCoord
-                        if (coord != null) {
-                            val raw = when {
-                                !formulaText.isNullOrBlank() -> "=${formulaText.removePrefix("=")}"
-                                cellType == "s" -> {
-                                    val idx = valueText?.toIntOrNull()
-                                    if (idx != null && idx in sharedStrings.indices) sharedStrings[idx] else ""
+                    when (WriterCodec.localName(parser.name)) {
+                        "row" -> currentRowIdx++
+                        "c" -> {
+                            val coord = currentCoord
+                            if (coord != null) {
+                                val raw = when {
+                                    !formulaText.isNullOrBlank() -> "=${formulaText.removePrefix("=")}"
+                                    cellType == "s" -> {
+                                        val idx = valueText?.toIntOrNull()
+                                        if (idx != null && idx in sharedStrings.indices) sharedStrings[idx] else ""
+                                    }
+                                    cellType == "inlineStr" -> inlineStr.toString()
+                                    cellType == "b" -> when (valueText?.trim()) {
+                                        "1" -> "VERDADERO"
+                                        "0" -> "FALSO"
+                                        else -> valueText ?: ""
+                                    }
+                                    else -> valueText ?: ""
                                 }
-                                cellType == "inlineStr" -> inlineStr.toString()
-                                else -> valueText ?: ""
-                            }
-                            if (raw.isNotEmpty()) {
-                                val style = when (styleIdx) {
-                                    1 -> CellStyle(bold = true, backgroundColorHex = "#E0F5E9")
-                                    2 -> CellStyle(numberFormat = CellNumberFormat.CURRENCY, align = TextAlignOption.RIGHT)
-                                    3 -> CellStyle(numberFormat = CellNumberFormat.PERCENT, align = TextAlignOption.RIGHT)
-                                    4 -> CellStyle(bold = true, numberFormat = CellNumberFormat.CURRENCY, align = TextAlignOption.RIGHT, backgroundColorHex = "#F0F5F2")
-                                    else -> CellStyle(bold = coord.row == 0 && FormulaEngine.parseNumber(raw) == null)
+                                if (raw.isNotEmpty()) {
+                                    val style = when (styleIdx) {
+                                        1 -> CellStyle(bold = true, backgroundColorHex = "#E0F5E9")
+                                        2 -> CellStyle(numberFormat = CellNumberFormat.CURRENCY, align = TextAlignOption.RIGHT)
+                                        3 -> CellStyle(numberFormat = CellNumberFormat.PERCENT, align = TextAlignOption.RIGHT)
+                                        4 -> CellStyle(bold = true, numberFormat = CellNumberFormat.CURRENCY, align = TextAlignOption.RIGHT, backgroundColorHex = "#F0F5F2")
+                                        else -> CellStyle(bold = coord.row == 0 && FormulaEngine.parseNumber(raw) == null)
+                                    }
+                                    cells[coord] = CalcCell(rawInput = raw, style = style)
                                 }
-                                cells[coord] = CalcCell(rawInput = raw, style = style)
                             }
+                            currentCoord = null
                         }
-                        currentCoord = null
                     }
                 }
             }

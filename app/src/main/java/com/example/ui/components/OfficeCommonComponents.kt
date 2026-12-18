@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -115,6 +117,7 @@ fun formatRelativeDateSpanish(timestamp: Long): String {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CreateDocumentDialog(
     initialModule: OfficeModule,
@@ -131,7 +134,7 @@ fun CreateDocumentDialog(
     }
     var title by remember { mutableStateOf(defaultTitle) }
     val availableFormats = remember(initialModule) {
-        DocumentFormat.entries.filter { it.module == initialModule && it != DocumentFormat.PDF }
+        DocumentFormat.creatableFormatsFor(initialModule)
     }
     var selectedFormat by remember(initialModule, preferOdf) {
         mutableStateOf(
@@ -179,8 +182,9 @@ fun CreateDocumentDialog(
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     availableFormats.forEach { fmt ->
@@ -331,7 +335,7 @@ fun AboutNexoDeskDialog(onDismiss: () -> Unit) {
                     style = MaterialTheme.typography.labelLarge
                 )
                 Text(
-                    "• Texto: ODT, DOCX, TXT\n• Hojas de cálculo: ODS, XLSX, CSV\n• Presentaciones: ODP, PPTX\n• Exportación directa: PDF",
+                    text = "• Writer (Word): DOCX, DOCM, DOTX, DOC, DOT, RTF, TXT, ODT, OTT, MD, HTML, XML\n• Cálculo (Excel): XLSX, XLSM, XLTX, XLSB, XLS, XLT, ODS, OTS, CSV, TSV\n• Presentaciones (PowerPoint): PPTX, PPTM, POTX, PPSX, PPT, POT, PPS, ODP, OTP\n• PDF: Visor, búsqueda, firmas, unión/división y conversión a DOCX",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

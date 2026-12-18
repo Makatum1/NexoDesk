@@ -34,10 +34,25 @@ object WriterCodec {
     }
 
     fun read(input: InputStream, title: String, format: DocumentFormat, mediaDir: File? = null): WriterDocument {
+        val bytes = input.readBytes()
         return when (format) {
-            DocumentFormat.DOCX -> readDocx(input, title, mediaDir)
-            DocumentFormat.ODT -> readOdt(input, title)
-            else -> readPlainText(input, title, format)
+            DocumentFormat.DOCX, DocumentFormat.DOCM, DocumentFormat.DOTX, DocumentFormat.DOTM -> {
+                if (OfficeFormatSniffer.isZipSignature(bytes)) {
+                    readDocx(ByteArrayInputStream(bytes), title, mediaDir).copy(format = format)
+                } else {
+                    LegacyWordDocCodec.read(bytes, title, format, mediaDir)
+                }
+            }
+            DocumentFormat.ODT, DocumentFormat.OTT -> readOdt(ByteArrayInputStream(bytes), title).copy(format = format)
+            DocumentFormat.DOC, DocumentFormat.DOT -> LegacyWordDocCodec.read(bytes, title, format, mediaDir)
+            DocumentFormat.RTF -> RtfCodec.read(bytes, title, format)
+            DocumentFormat.HTML, DocumentFormat.HTM, DocumentFormat.MHT ->
+                HtmlMhtAndMarkdownCodec.readHtmlOrMht(bytes, title, format)
+            DocumentFormat.MD -> HtmlMhtAndMarkdownCodec.readMarkdown(bytes, title, format)
+            DocumentFormat.XML -> HtmlMhtAndMarkdownCodec.readWordOrGenericXml(
+                OfficeFormatSniffer.decodeTextSmart(bytes), title, format
+            )
+            else -> readPlainTextBytes(bytes, title, format)
         }
     }
 
@@ -50,16 +65,20 @@ object WriterCodec {
 
     fun write(document: WriterDocument, output: OutputStream) {
         when (document.format) {
-            DocumentFormat.DOCX -> writeDocx(document, output)
-            DocumentFormat.ODT -> writeOdt(document, output)
+            DocumentFormat.DOCX, DocumentFormat.DOCM, DocumentFormat.DOTX, DocumentFormat.DOTM ->
+                writeDocx(document, output)
+            DocumentFormat.ODT, DocumentFormat.OTT -> writeOdt(document, output)
+            DocumentFormat.RTF -> RtfCodec.write(document, output)
+            DocumentFormat.HTML, DocumentFormat.HTM -> HtmlMhtAndMarkdownCodec.writeHtml(document, output)
+            DocumentFormat.MD -> HtmlMhtAndMarkdownCodec.writeMarkdown(document, output)
             else -> writePlainText(document, output)
         }
     }
 
     // ==================== PLAIN TEXT ====================
 
-    private fun readPlainText(input: InputStream, title: String, format: DocumentFormat): WriterDocument {
-        val content = input.bufferedReader(StandardCharsets.UTF_8).readText()
+    private fun readPlainTextBytes(bytes: ByteArray, title: String, format: DocumentFormat): WriterDocument {
+        val content = OfficeFormatSniffer.decodeTextSmart(bytes)
         val lines = content.split("\n")
         val blocks = lines.map { line ->
             WriterBlock.Paragraph(text = line.trimEnd('\r'))
@@ -957,7 +976,7 @@ object WriterCodec {
                         baos.write(buffer, 0, len)
                         len = zis.read(buffer)
                     }
-                    result[entry.name] = baos.toByteArray()
+                    result[entry.name.replace('\\', '/')] = baos.toByteArray()
                 }
                 zis.closeEntry()
                 entry = zis.nextEntry

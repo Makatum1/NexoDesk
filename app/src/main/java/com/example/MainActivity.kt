@@ -15,6 +15,8 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -143,6 +145,7 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
 
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingPdfImportCallback by remember { mutableStateOf<((DocumentEntity) -> Unit)?>(null) }
+    var pendingOpenExpectedModule by remember { mutableStateOf<OfficeModule?>(null) }
     var saveAsPickerEntity by remember { mutableStateOf<DocumentEntity?>(null) }
     val lockActive = browserState.settings.appLockEnabled && browserState.settings.appLockPinHash.isNotBlank()
     var isSessionUnlocked by remember { mutableStateOf(false) }
@@ -157,8 +160,10 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
     val openDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
+        val expectedMod = pendingOpenExpectedModule
+        pendingOpenExpectedModule = null
         if (uri != null) {
-            viewModel.importExternalUri(uri)
+            viewModel.importExternalUri(uri, expectedMod)
         }
     }
 
@@ -217,6 +222,7 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         viewModel.createNewDocument(mod, title, fmt)
                     },
                     onOpenFromDevice = {
+                        pendingOpenExpectedModule = null
                         openDocumentLauncher.launch(DocumentFormat.supportedMimeTypes())
                     },
                     onOpenScanner = viewModel::navigateToScanner,
@@ -410,7 +416,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         onTitleChange = viewModel::updateActiveTitle,
                         onNewDocument = createQuickDoc,
                         onOpenFromDevice = {
-                            openDocumentLauncher.launch(DocumentFormat.supportedMimeTypes())
+                            pendingOpenExpectedModule = OfficeModule.WRITER
+                            openDocumentLauncher.launch(DocumentFormat.supportedMimeTypesFor(OfficeModule.WRITER))
                         },
                         onToggleTheme = toggleTheme,
                         onUpdateDocument = { updated -> viewModel.updateWriterDocument { updated } },
@@ -471,7 +478,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         onTitleChange = viewModel::updateActiveTitle,
                         onNewDocument = createQuickDoc,
                         onOpenFromDevice = {
-                            openDocumentLauncher.launch(DocumentFormat.supportedMimeTypes())
+                            pendingOpenExpectedModule = OfficeModule.CALC
+                            openDocumentLauncher.launch(DocumentFormat.supportedMimeTypesFor(OfficeModule.CALC))
                         },
                         onToggleTheme = toggleTheme,
                         onUpdateWorkbook = { updated -> viewModel.updateCalcWorkbook { updated } },
@@ -534,7 +542,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         onTitleChange = viewModel::updateActiveTitle,
                         onNewDocument = createQuickDoc,
                         onOpenFromDevice = {
-                            openDocumentLauncher.launch(DocumentFormat.supportedMimeTypes())
+                            pendingOpenExpectedModule = OfficeModule.IMPRESS
+                            openDocumentLauncher.launch(DocumentFormat.supportedMimeTypesFor(OfficeModule.IMPRESS))
                         },
                         onToggleTheme = toggleTheme,
                         onUpdatePresentation = { updated -> viewModel.updateImpressPresentation { updated } },
@@ -596,7 +605,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onBack = viewModel::navigateToBrowser,
                     onSwitchModule = viewModel::switchToModule,
                     onOpenFromDevice = {
-                        openDocumentLauncher.launch(DocumentFormat.supportedMimeTypes())
+                        pendingOpenExpectedModule = null
+                        openDocumentLauncher.launch(arrayOf(DocumentFormat.PDF.mimeType))
                     },
                     onImportPdfFromDevice = launchExternalPdfPicker,
                     onRename = { newName ->
@@ -797,11 +807,7 @@ private fun SaveAsFormatPickerDialog(
     onConfirm: (DocumentFormat) -> Unit
 ) {
     val availableFormats = remember(entity.module) {
-        when (entity.module) {
-            OfficeModule.WRITER -> listOf(DocumentFormat.DOCX, DocumentFormat.ODT, DocumentFormat.TXT)
-            OfficeModule.CALC -> listOf(DocumentFormat.XLSX, DocumentFormat.ODS, DocumentFormat.CSV)
-            OfficeModule.IMPRESS -> listOf(DocumentFormat.PPTX, DocumentFormat.ODP)
-        }
+        DocumentFormat.writableFormatsFor(entity.module)
     }
     val initialFormat = DocumentFormat.defaultFormatFor(entity.module, preferOdfByDefault)
         .takeIf { it in availableFormats } ?: availableFormats.first()
@@ -811,7 +817,10 @@ private fun SaveAsFormatPickerDialog(
         onDismissRequest = onDismiss,
         title = { Text("Guardar copia como") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
                 Text(
                     text = "Elige el formato antes de seleccionar la ubicación de guardado:",
                     style = MaterialTheme.typography.bodySmall,

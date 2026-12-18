@@ -11,6 +11,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.example.engine.CalcCodec
 import com.example.engine.ImpressCodec
+import com.example.engine.OfficeFormatSniffer
 import com.example.engine.PdfComparisonReport
 import com.example.engine.PdfCompressionLevel
 import com.example.engine.PdfCompressionStats
@@ -155,64 +156,90 @@ class DocumentRepository(
         entity
     }
 
-    suspend fun importFromUri(uri: Uri): DocumentEntity = withContext(Dispatchers.IO) {
-        val originalName = resolveDisplayName(uri) ?: "Documento_importado.docx"
-        val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
-        val ext = originalName.substringAfterLast('.', "").lowercase()
-        val isImage = mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "bmp")
-        if (isImage) {
-            val imgTitle = originalName.substringBeforeLast('.').ifBlank { "Imagen escaneada" }
-            return@withContext createPdfFromImages(
-                uris = listOf(uri),
-                title = imgTitle,
-                makeSearchableWithOcr = true
-            )
-        }
-
-        val format = when (ext) {
-            "doc" -> DocumentFormat.DOCX
-            "xls" -> DocumentFormat.XLSX
-            "ppt" -> DocumentFormat.PPTX
-            else -> DocumentFormat.fromFileName(originalName)
-        }
-        val title = originalName.substringBeforeLast('.').ifBlank { "Documento importado" }
-        val id = UUID.randomUUID().toString()
-        val fileName = "${sanitizeFileName(title)}_${id.take(6)}.${format.extension}"
-        val destFile = File(docsDir, fileName)
-
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(destFile).use { output ->
-                input.copyTo(output)
+    suspend fun importFromUri(uri: Uri, expectedModule: OfficeModule? = null): DocumentEntity =
+        withContext(Dispatchers.IO) {
+            val originalName = resolveDisplayName(uri) ?: "Documento_importado"
+            val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
+            val ext = originalName.substringAfterLast('.', "").lowercase()
+            val isImage = mime.startsWith("image/") ||
+                ext in setOf("jpg", "jpeg", "png", "webp", "bmp", "gif", "heic", "heif")
+            if (isImage) {
+                val imgTitle = originalName.substringBeforeLast('.').ifBlank { "Imagen escaneada" }
+                return@withContext createPdfFromImages(
+                    uris = listOf(uri),
+                    title = imgTitle,
+                    makeSearchableWithOcr = true
+                )
             }
-        } ?: throw IllegalStateException("No se pudo leer el archivo seleccionado.")
 
-        val snippet = if (format == DocumentFormat.PDF) {
-            probePdfSnippet(destFile)
-        } else {
-            runCatching {
-                when (format.module) {
-                    OfficeModule.WRITER -> WriterCodec.read(destFile, format, mediaDir).previewSnippet()
-                    OfficeModule.CALC -> CalcCodec.read(destFile, format).previewSnippet()
-                    OfficeModule.IMPRESS -> ImpressCodec.read(destFile, format).previewSnippet()
+            val id = UUID.randomUUID().toString()
+            val tempFile = File(docsDir, "import_tmp_$id")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    input.copyTo(output)
                 }
-            }.getOrDefault("")
-        }
+            } ?: throw IllegalStateException("No se pudo leer el archivo seleccionado.")
 
-        val entity = DocumentEntity(
-            id = id,
-            title = title,
-            fileName = fileName,
-            filePath = destFile.absolutePath,
-            formatExtension = format.extension,
-            moduleName = format.module.name,
-            sizeBytes = destFile.length(),
-            lastModified = System.currentTimeMillis(),
-            isFavorite = false,
-            previewSnippet = snippet
-        )
-        dao.upsert(entity)
-        entity
-    }
+            val format = try {
+                val headBytes = ByteArray(16)
+                val headLen = tempFile.inputStream().use { it.read(headBytes) }.coerceAtLeast(0)
+                val isPdfMagic = headLen >= 4 &&
+                    headBytes[0] == '%'.code.toByte() &&
+                    headBytes[1] == 'P'.code.toByte() &&
+                    headBytes[2] == 'D'.code.toByte() &&
+                    headBytes[3] == 'F'.code.toByte()
+                if (isPdfMagic || (ext == "pdf" && mime == "application/pdf")) {
+                    DocumentFormat.PDF
+                } else {
+                    val fileBytes = tempFile.readBytes()
+                    OfficeFormatSniffer.detectImportedFormat(
+                        bytes = fileBytes,
+                        fileName = originalName,
+                        mimeType = mime,
+                        expectedModule = expectedModule
+                    )
+                }
+            } catch (err: Throwable) {
+                runCatching { tempFile.delete() }
+                throw err
+            }
+
+            val title = originalName.substringBeforeLast('.').ifBlank { "Documento importado" }
+            val fileName = "${sanitizeFileName(title)}_${id.take(6)}.${format.extension}"
+            val destFile = File(docsDir, fileName)
+            if (destFile.exists()) destFile.delete()
+            if (!tempFile.renameTo(destFile)) {
+                tempFile.copyTo(destFile, overwrite = true)
+                tempFile.delete()
+            }
+
+            val snippet = if (format == DocumentFormat.PDF) {
+                probePdfSnippet(destFile)
+            } else {
+                runCatching {
+                    when (format.module) {
+                        OfficeModule.WRITER -> WriterCodec.read(destFile, format, mediaDir).previewSnippet()
+                        OfficeModule.CALC -> CalcCodec.read(destFile, format).previewSnippet()
+                        OfficeModule.IMPRESS -> ImpressCodec.read(destFile, format).previewSnippet()
+                    }
+                }.getOrDefault("")
+            }
+
+            val entity = DocumentEntity(
+                id = id,
+                title = title,
+                fileName = fileName,
+                filePath = destFile.absolutePath,
+                formatExtension = format.extension,
+                moduleName = format.module.name,
+                sizeBytes = destFile.length(),
+                lastModified = System.currentTimeMillis(),
+                isFavorite = false,
+                previewSnippet = snippet
+            )
+            dao.upsert(entity)
+            entity
+        }
 
     private fun probePdfSnippet(pdfFile: File): String {
         return try {
@@ -302,13 +329,30 @@ class DocumentRepository(
         entity
     }
 
-    suspend fun saveWriterDocument(entity: DocumentEntity, document: WriterDocument): DocumentEntity =
+    suspend fun saveWriterDocument(
+        entity: DocumentEntity,
+        document: WriterDocument,
+        targetFormat: DocumentFormat = entity.format
+    ): DocumentEntity =
         withContext(Dispatchers.IO) {
-            val file = File(entity.filePath)
-            WriterCodec.write(document.copy(format = entity.format), file)
+            val oldFile = File(entity.filePath)
+            val upgraded = targetFormat != entity.format
+            val destFile = if (upgraded) {
+                File(docsDir, "${sanitizeFileName(document.title)}_${entity.id.take(6)}.${targetFormat.extension}")
+            } else {
+                oldFile
+            }
+            WriterCodec.write(document.copy(format = targetFormat), destFile)
+            if (upgraded && oldFile.absolutePath != destFile.absolutePath) {
+                runCatching { oldFile.delete() }
+            }
             val updated = entity.copy(
                 title = document.title,
-                sizeBytes = file.length(),
+                fileName = destFile.name,
+                filePath = destFile.absolutePath,
+                formatExtension = targetFormat.extension,
+                moduleName = targetFormat.module.name,
+                sizeBytes = destFile.length(),
                 lastModified = System.currentTimeMillis(),
                 previewSnippet = document.previewSnippet()
             )
@@ -325,13 +369,30 @@ class DocumentRepository(
         }
     }
 
-    suspend fun saveCalcWorkbook(entity: DocumentEntity, workbook: CalcWorkbook): DocumentEntity =
+    suspend fun saveCalcWorkbook(
+        entity: DocumentEntity,
+        workbook: CalcWorkbook,
+        targetFormat: DocumentFormat = entity.format
+    ): DocumentEntity =
         withContext(Dispatchers.IO) {
-            val file = File(entity.filePath)
-            CalcCodec.write(workbook.copy(format = entity.format), file)
+            val oldFile = File(entity.filePath)
+            val upgraded = targetFormat != entity.format
+            val destFile = if (upgraded) {
+                File(docsDir, "${sanitizeFileName(workbook.title)}_${entity.id.take(6)}.${targetFormat.extension}")
+            } else {
+                oldFile
+            }
+            CalcCodec.write(workbook.copy(format = targetFormat), destFile)
+            if (upgraded && oldFile.absolutePath != destFile.absolutePath) {
+                runCatching { oldFile.delete() }
+            }
             val updated = entity.copy(
                 title = workbook.title,
-                sizeBytes = file.length(),
+                fileName = destFile.name,
+                filePath = destFile.absolutePath,
+                formatExtension = targetFormat.extension,
+                moduleName = targetFormat.module.name,
+                sizeBytes = destFile.length(),
                 lastModified = System.currentTimeMillis(),
                 previewSnippet = workbook.previewSnippet()
             )
@@ -348,13 +409,30 @@ class DocumentRepository(
         }
     }
 
-    suspend fun saveImpressPresentation(entity: DocumentEntity, presentation: ImpressPresentation): DocumentEntity =
+    suspend fun saveImpressPresentation(
+        entity: DocumentEntity,
+        presentation: ImpressPresentation,
+        targetFormat: DocumentFormat = entity.format
+    ): DocumentEntity =
         withContext(Dispatchers.IO) {
-            val file = File(entity.filePath)
-            ImpressCodec.write(presentation.copy(format = entity.format), file)
+            val oldFile = File(entity.filePath)
+            val upgraded = targetFormat != entity.format
+            val destFile = if (upgraded) {
+                File(docsDir, "${sanitizeFileName(presentation.title)}_${entity.id.take(6)}.${targetFormat.extension}")
+            } else {
+                oldFile
+            }
+            ImpressCodec.write(presentation.copy(format = targetFormat), destFile)
+            if (upgraded && oldFile.absolutePath != destFile.absolutePath) {
+                runCatching { oldFile.delete() }
+            }
             val updated = entity.copy(
                 title = presentation.title,
-                sizeBytes = file.length(),
+                fileName = destFile.name,
+                filePath = destFile.absolutePath,
+                formatExtension = targetFormat.extension,
+                moduleName = targetFormat.module.name,
+                sizeBytes = destFile.length(),
                 lastModified = System.currentTimeMillis(),
                 previewSnippet = presentation.previewSnippet()
             )

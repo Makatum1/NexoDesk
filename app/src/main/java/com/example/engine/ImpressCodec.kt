@@ -26,9 +26,25 @@ object ImpressCodec {
     }
 
     fun read(input: InputStream, title: String, format: DocumentFormat): ImpressPresentation {
+        val bytes = input.readBytes()
         return when (format) {
-            DocumentFormat.PPTX -> readPptx(input, title)
-            else -> readOdp(input, title)
+            DocumentFormat.PPTX,
+            DocumentFormat.PPTM,
+            DocumentFormat.POTX,
+            DocumentFormat.POTM,
+            DocumentFormat.PPSX,
+            DocumentFormat.PPSM -> {
+                if (OfficeFormatSniffer.isZipSignature(bytes)) {
+                    readPptx(ByteArrayInputStream(bytes), title).copy(format = format)
+                } else {
+                    LegacyPowerPointCodec.read(bytes, title, format)
+                }
+            }
+            DocumentFormat.PPT, DocumentFormat.POT, DocumentFormat.PPS ->
+                LegacyPowerPointCodec.read(bytes, title, format)
+            DocumentFormat.ODP, DocumentFormat.OTP ->
+                readOdp(ByteArrayInputStream(bytes), title).copy(format = format)
+            else -> readOdp(ByteArrayInputStream(bytes), title).copy(format = format)
         }
     }
 
@@ -41,7 +57,12 @@ object ImpressCodec {
 
     fun write(presentation: ImpressPresentation, output: OutputStream) {
         when (presentation.format) {
-            DocumentFormat.PPTX -> writePptx(presentation, output)
+            DocumentFormat.PPTX,
+            DocumentFormat.PPTM,
+            DocumentFormat.POTX,
+            DocumentFormat.POTM,
+            DocumentFormat.PPSX,
+            DocumentFormat.PPSM -> writePptx(presentation, output)
             else -> writeOdp(presentation, output)
         }
     }
@@ -50,15 +71,18 @@ object ImpressCodec {
 
     private fun readPptx(input: InputStream, title: String): ImpressPresentation {
         val entries = WriterCodec.readZipEntries(input)
-        val slideEntries = entries.keys
-            .filter { Regex("^ppt/slides/slide\\d+\\.xml$").matches(it) }
-            .sortedBy { name ->
-                Regex("slide(\\d+)\\.xml").find(name)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-            }
+        val orderedSlidePaths = resolveOrderedPptxSlides(entries).ifEmpty {
+            entries.keys
+                .filter { Regex("^ppt/slides/slide\\d+\\.xml$").matches(it) }
+                .sortedBy { name ->
+                    Regex("slide(\\d+)\\.xml").find(name)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                }
+        }
 
-        val slides = slideEntries.mapIndexed { idx, path ->
+        val slides = orderedSlidePaths.mapIndexed { idx, path ->
             val slideBytes = entries[path]
-            val notesBytes = entries["ppt/notesSlides/notesSlide${idx + 1}.xml"]
+            val notesPath = resolveSlideNotesPath(path, entries) ?: "ppt/notesSlides/notesSlide${idx + 1}.xml"
+            val notesBytes = entries[notesPath]
             val elements = if (slideBytes != null) parsePptxSlideElements(slideBytes) else emptyList()
             val notes = if (notesBytes != null) parsePptxNotes(notesBytes) else ""
             val layout = when {
@@ -92,6 +116,74 @@ object ImpressCodec {
         )
     }
 
+    private fun resolveOrderedPptxSlides(entries: Map<String, ByteArray>): List<String> {
+        val presBytes = entries["ppt/presentation.xml"] ?: return emptyList()
+        val relBytes = entries["ppt/_rels/presentation.xml.rels"] ?: return emptyList()
+        val relTargets = parsePptRelTargets(relBytes)
+        val orderedIds = mutableListOf<String>()
+        runCatching {
+            val parser = Xml.newPullParser()
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+            parser.setInput(ByteArrayInputStream(presBytes), "UTF-8")
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG && WriterCodec.localName(parser.name) == "sldId") {
+                    val rId = WriterCodec.attrValue(parser, "id")
+                    if (rId.isNotEmpty() && !rId.all { it.isDigit() }) {
+                        orderedIds.add(rId)
+                    } else {
+                        for (i in 0 until parser.attributeCount) {
+                            val name = parser.getAttributeName(i)
+                            if (name.endsWith(":id") || name == "r:id") {
+                                orderedIds.add(parser.getAttributeValue(i))
+                            }
+                        }
+                    }
+                }
+                event = parser.next()
+            }
+        }
+        return orderedIds.mapNotNull { rId ->
+            val target = relTargets[rId]?.removePrefix("/") ?: return@mapNotNull null
+            val fullPath = if (target.startsWith("ppt/")) target else "ppt/${target.removePrefix("../")}"
+            if (entries.containsKey(fullPath)) fullPath else null
+        }
+    }
+
+    private fun resolveSlideNotesPath(slidePath: String, entries: Map<String, ByteArray>): String? {
+        val slideFileName = slidePath.substringAfterLast('/')
+        val relsPath = "ppt/slides/_rels/$slideFileName.rels"
+        val relsBytes = entries[relsPath] ?: return null
+        val relTargets = parsePptRelTargets(relsBytes)
+        val notesTarget = relTargets.values.firstOrNull { it.contains("notesSlide", ignoreCase = true) }
+            ?: return null
+        val clean = notesTarget.removePrefix("/")
+        return when {
+            clean.startsWith("ppt/") -> clean
+            clean.startsWith("../") -> "ppt/${clean.removePrefix("../")}"
+            else -> "ppt/slides/$clean"
+        }
+    }
+
+    private fun parsePptRelTargets(bytes: ByteArray): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        runCatching {
+            val parser = Xml.newPullParser()
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+            parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG && WriterCodec.localName(parser.name) == "Relationship") {
+                    val id = WriterCodec.attrValue(parser, "Id")
+                    val target = WriterCodec.attrValue(parser, "Target")
+                    if (id.isNotEmpty() && target.isNotEmpty()) map[id] = target
+                }
+                event = parser.next()
+            }
+        }
+        return map
+    }
+
     private fun parsePptxSlideElements(bytes: ByteArray): List<SlideElement> {
         val elements = mutableListOf<SlideElement>()
         val parser = Xml.newPullParser()
@@ -99,10 +191,15 @@ object ImpressCodec {
         parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
 
         var inSp = false
+        var inTable = false
         var placeholderType = ""
         val paragraphs = mutableListOf<String>()
         var currentPara = StringBuilder()
         var inP = false
+        val tableRows = mutableListOf<String>()
+        val currentRowCells = mutableListOf<String>()
+        var inTc = false
+        var currentCell = StringBuilder()
 
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
@@ -114,15 +211,30 @@ object ImpressCodec {
                             placeholderType = ""
                             paragraphs.clear()
                         }
+                        "tbl" -> {
+                            inTable = true
+                            tableRows.clear()
+                        }
+                        "tr" -> if (inTable) currentRowCells.clear()
+                        "tc" -> if (inTable) {
+                            inTc = true
+                            currentCell = StringBuilder()
+                        }
                         "ph" -> if (inSp) {
                             placeholderType = WriterCodec.attrValue(parser, "type").lowercase()
                         }
-                        "p" -> if (inSp) {
+                        "p" -> if (inSp && !inTable) {
                             inP = true
                             currentPara = StringBuilder()
                         }
-                        "t" -> if (inP) {
-                            currentPara.append(parser.nextText())
+                        "t" -> {
+                            val txt = parser.nextText()
+                            if (inTc) {
+                                if (currentCell.isNotEmpty() && txt.isNotEmpty()) currentCell.append(" ")
+                                currentCell.append(txt)
+                            } else if (inP) {
+                                currentPara.append(txt)
+                            }
                         }
                     }
                 }
@@ -145,6 +257,19 @@ object ImpressCodec {
                                     else -> SlideElementKind.BODY
                                 }
                                 elements.add(SlideElement(kind = kind, text = joined))
+                            }
+                        }
+                        "tc" -> if (inTc) {
+                            inTc = false
+                            currentRowCells.add(currentCell.toString().trim())
+                        }
+                        "tr" -> if (inTable && currentRowCells.isNotEmpty()) {
+                            tableRows.add(currentRowCells.joinToString(" | "))
+                        }
+                        "tbl" -> if (inTable) {
+                            inTable = false
+                            if (tableRows.isNotEmpty()) {
+                                elements.add(SlideElement(kind = SlideElementKind.BODY, text = tableRows.joinToString("\n")))
                             }
                         }
                     }
