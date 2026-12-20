@@ -12,9 +12,12 @@ import com.example.data.NexoDeskDatabase
 import com.example.data.SavedSignature
 import com.example.data.UserPreferencesRepository
 import com.example.data.UserSettings
+import com.example.engine.PdfAddedImageItem
+import com.example.engine.PdfAddedTextItem
 import com.example.engine.PdfComparisonReport
 import com.example.engine.PdfCompressionLevel
 import com.example.engine.PdfConversionResult
+import com.example.engine.PdfDocumentMetadata
 import com.example.engine.PdfErrorKind
 import com.example.engine.PdfImageExportFormat
 import com.example.engine.PdfInkAnnotation
@@ -24,6 +27,7 @@ import com.example.engine.PdfSearchEngine
 import com.example.engine.PdfSearchMatch
 import com.example.engine.PdfSignaturePlacement
 import com.example.engine.PdfSplitMode
+import com.example.engine.PdfTextModification
 import com.example.engine.PdfTextStampAnnotation
 import com.example.engine.PdfToDocxConverter
 import com.example.engine.PdfWatermarkOptions
@@ -79,7 +83,88 @@ sealed interface ActiveScreen {
     data class WriterEditor(val entity: DocumentEntity) : ActiveScreen
     data class CalcEditor(val entity: DocumentEntity) : ActiveScreen
     data class ImpressEditor(val entity: DocumentEntity) : ActiveScreen
-    data class PdfViewer(val entity: DocumentEntity, val startInAnnotateMode: Boolean = false) : ActiveScreen
+    data class PdfViewer(
+        val entity: DocumentEntity,
+        val startInAnnotateMode: Boolean = false,
+        val startInEditMode: Boolean = false
+    ) : ActiveScreen
+}
+
+internal object DocumentBrowserListRules {
+    /**
+     * Filtra, ordena (priorizando apertura/modificación más reciente), evita mostrar copias repetidas
+     * del mismo documento dejando el más reciente primero y limita Vista Previa y Recientes a 10 elementos.
+     */
+    fun computeVisibleDocuments(
+        allDocs: List<DocumentEntity>,
+        query: String,
+        filter: DocumentFilter,
+        folder: String?,
+        sort: DocumentSortOrder,
+        isGridView: Boolean
+    ): List<DocumentEntity> {
+        val filtered = allDocs.filter { doc ->
+            val matchesTrashAndFolder = if (filter == DocumentFilter.TRASH) {
+                doc.isTrashed
+            } else {
+                !doc.isTrashed && (folder == null || doc.folderName.equals(folder, ignoreCase = true))
+            }
+            val matchesFilter = when (filter) {
+                DocumentFilter.ALL -> true
+                DocumentFilter.RECENT -> true
+                DocumentFilter.FAVORITES -> doc.isFavorite
+                DocumentFilter.WRITER -> doc.module == OfficeModule.WRITER && doc.format != DocumentFormat.PDF
+                DocumentFilter.CALC -> doc.module == OfficeModule.CALC
+                DocumentFilter.IMPRESS -> doc.module == OfficeModule.IMPRESS
+                DocumentFilter.PDF -> doc.format == DocumentFormat.PDF
+                DocumentFilter.TRASH -> true
+            }
+            val foldedQuery = PdfSearchEngine.foldForTextMatch(query)
+            val matchesQuery = foldedQuery.isEmpty() ||
+                PdfSearchEngine.foldForTextMatch(doc.title).contains(foldedQuery) ||
+                PdfSearchEngine.foldForTextMatch(doc.formatExtension).contains(foldedQuery) ||
+                PdfSearchEngine.foldForTextMatch(doc.previewSnippet).contains(foldedQuery) ||
+                PdfSearchEngine.foldForTextMatch(doc.folderName).contains(foldedQuery)
+            matchesTrashAndFolder && matchesFilter && matchesQuery
+        }
+
+        val sorted = when (sort) {
+            DocumentSortOrder.MODIFIED_DESC -> filtered.sortedByDescending { maxOf(it.lastModified, it.lastOpenedAt) }
+            DocumentSortOrder.NAME_ASC -> filtered.sortedBy { it.title.lowercase() }
+            DocumentSortOrder.SIZE_DESC -> filtered.sortedByDescending { it.sizeBytes }
+            DocumentSortOrder.FORMAT -> filtered.sortedBy { it.formatExtension }
+        }
+
+        val isVistaPrevia = filter == DocumentFilter.ALL &&
+            isGridView &&
+            folder == null &&
+            query.isBlank()
+
+        val shouldDeduplicate = isVistaPrevia ||
+            filter == DocumentFilter.RECENT ||
+            (filter != DocumentFilter.TRASH && query.isBlank())
+
+        val deduplicated = if (shouldDeduplicate) {
+            val newestFirst = filtered.sortedByDescending { maxOf(it.lastModified, it.lastOpenedAt) }
+            val winningIds = HashMap<String, String>()
+            for (doc in newestFirst) {
+                val key = "${doc.title.trim().lowercase()}|${doc.formatExtension.lowercase()}"
+                if (key !in winningIds) {
+                    winningIds[key] = doc.id
+                }
+            }
+            val keepIds = winningIds.values.toHashSet()
+            sorted.filter { it.id in keepIds }
+        } else {
+            sorted
+        }
+
+        return if (isVistaPrevia || filter == DocumentFilter.RECENT) {
+            deduplicated.take(10)
+        } else {
+            deduplicated
+        }
+    }
 }
 
 sealed interface PdfOperationUiState {
@@ -262,42 +347,17 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
 
         val trashedCount = allDocs.count { it.isTrashed }
 
-        val filtered = allDocs.filter { doc ->
-            val matchesTrashAndFolder = if (filter == DocumentFilter.TRASH) {
-                doc.isTrashed
-            } else {
-                !doc.isTrashed && (folder == null || doc.folderName.equals(folder, ignoreCase = true))
-            }
-            val matchesFilter = when (filter) {
-                DocumentFilter.ALL -> true
-                DocumentFilter.RECENT -> true
-                DocumentFilter.FAVORITES -> doc.isFavorite
-                DocumentFilter.WRITER -> doc.module == OfficeModule.WRITER && doc.format != DocumentFormat.PDF
-                DocumentFilter.CALC -> doc.module == OfficeModule.CALC
-                DocumentFilter.IMPRESS -> doc.module == OfficeModule.IMPRESS
-                DocumentFilter.PDF -> doc.format == DocumentFormat.PDF
-                DocumentFilter.TRASH -> true
-            }
-            val foldedQuery = PdfSearchEngine.foldForTextMatch(query)
-            val matchesQuery = foldedQuery.isEmpty() ||
-                PdfSearchEngine.foldForTextMatch(doc.title).contains(foldedQuery) ||
-                PdfSearchEngine.foldForTextMatch(doc.formatExtension).contains(foldedQuery) ||
-                PdfSearchEngine.foldForTextMatch(doc.previewSnippet).contains(foldedQuery) ||
-                PdfSearchEngine.foldForTextMatch(doc.folderName).contains(foldedQuery)
-            matchesTrashAndFolder && matchesFilter && matchesQuery
-        }
-
-        val sorted = when (sort) {
-            DocumentSortOrder.MODIFIED_DESC -> filtered.sortedByDescending { it.lastModified }
-            DocumentSortOrder.NAME_ASC -> filtered.sortedBy { it.title.lowercase() }
-            DocumentSortOrder.SIZE_DESC -> filtered.sortedByDescending { it.sizeBytes }
-            DocumentSortOrder.FORMAT -> filtered.sortedBy { it.formatExtension }
-        }
-
-        val finalDocs = if (filter == DocumentFilter.RECENT) sorted.take(10) else sorted
+        val filteredDocs = DocumentBrowserListRules.computeVisibleDocuments(
+            allDocs = allDocs,
+            query = query,
+            filter = filter,
+            folder = folder,
+            sort = sort,
+            isGridView = settings.isGridView
+        )
 
         BrowserUiState(
-            documents = finalDocs,
+            documents = filteredDocs,
             searchQuery = query,
             filter = filter,
             selectedFolder = if (filter == DocumentFilter.TRASH) null else folder,
@@ -612,7 +672,17 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         _hasUnsavedChanges.value = false
         _openRibbonMenuIndex.value = null
         resetPdfSearchCache()
-        _activeScreen.value = ActiveScreen.PdfViewer(entity, startInAnnotateMode = true)
+        viewModelScope.launch { runCatching { repository.markDocumentOpened(entity.id) } }
+        _activeScreen.value = ActiveScreen.PdfViewer(entity, startInAnnotateMode = true, startInEditMode = false)
+    }
+
+    fun openPdfInEditMode(entity: DocumentEntity) {
+        clearUndoRedo()
+        _hasUnsavedChanges.value = false
+        _openRibbonMenuIndex.value = null
+        resetPdfSearchCache()
+        viewModelScope.launch { runCatching { repository.markDocumentOpened(entity.id) } }
+        _activeScreen.value = ActiveScreen.PdfViewer(entity, startInAnnotateMode = false, startInEditMode = true)
     }
 
     fun dismissPdfOperationError() {
@@ -727,7 +797,33 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
                 newTitle = newTitle
             )
             _snackbarMessage.value = "PDF guardado: ${saved.title}.pdf"
-            _activeScreen.value = ActiveScreen.PdfViewer(saved, startInAnnotateMode = false)
+            resetPdfSearchCache()
+            _activeScreen.value = ActiveScreen.PdfViewer(saved, startInAnnotateMode = false, startInEditMode = false)
+        }
+    }
+
+    fun editPdfDocument(
+        source: DocumentEntity,
+        modifications: List<PdfTextModification>,
+        addedTexts: List<PdfAddedTextItem>,
+        addedImages: List<PdfAddedImageItem>,
+        metadataUpdate: PdfDocumentMetadata?,
+        overwriteExisting: Boolean,
+        newTitle: String? = null
+    ) {
+        runPdfOperation("Editando documento PDF", "Aplicando cambios de texto, imágenes e información…") { _ ->
+            val saved = repository.editPdfDocument(
+                source = source,
+                modifications = modifications,
+                addedTexts = addedTexts,
+                addedImages = addedImages,
+                metadataUpdate = metadataUpdate,
+                overwriteExisting = overwriteExisting,
+                newTitle = newTitle
+            )
+            _snackbarMessage.value = "PDF actualizado: ${saved.title}.pdf"
+            resetPdfSearchCache()
+            _activeScreen.value = ActiveScreen.PdfViewer(saved, startInAnnotateMode = false, startInEditMode = false)
         }
     }
 
@@ -1015,25 +1111,27 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
             _openRibbonMenuIndex.value = null
             resetPdfSearchCache()
             runCatching {
-                if (entity.format == DocumentFormat.PDF) {
-                    _activeScreen.value = ActiveScreen.PdfViewer(entity)
+                repository.markDocumentOpened(entity.id)
+                val openedEntity = entity.copy(lastOpenedAt = System.currentTimeMillis())
+                if (openedEntity.format == DocumentFormat.PDF) {
+                    _activeScreen.value = ActiveScreen.PdfViewer(openedEntity)
                 } else {
-                    when (entity.module) {
+                    when (openedEntity.module) {
                         OfficeModule.WRITER -> {
-                            val loaded = repository.loadWriterDocument(entity)
+                            val loaded = repository.loadWriterDocument(openedEntity)
                             _writerPagination.value = withContext(Dispatchers.Default) {
                                 WriterPaginator.paginate(loaded)
                             }
                             _writerDoc.value = loaded
-                            _activeScreen.value = ActiveScreen.WriterEditor(entity)
+                            _activeScreen.value = ActiveScreen.WriterEditor(openedEntity)
                         }
                         OfficeModule.CALC -> {
-                            _calcWorkbook.value = repository.loadCalcWorkbook(entity)
-                            _activeScreen.value = ActiveScreen.CalcEditor(entity)
+                            _calcWorkbook.value = repository.loadCalcWorkbook(openedEntity)
+                            _activeScreen.value = ActiveScreen.CalcEditor(openedEntity)
                         }
                         OfficeModule.IMPRESS -> {
-                            _impressPresentation.value = repository.loadImpressPresentation(entity)
-                            _activeScreen.value = ActiveScreen.ImpressEditor(entity)
+                            _impressPresentation.value = repository.loadImpressPresentation(openedEntity)
+                            _activeScreen.value = ActiveScreen.ImpressEditor(openedEntity)
                         }
                     }
                 }

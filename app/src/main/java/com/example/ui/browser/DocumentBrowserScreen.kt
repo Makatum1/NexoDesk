@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
@@ -169,6 +170,7 @@ fun DocumentBrowserScreen(
     onOpenPdfTools: (DocumentEntity?) -> Unit,
     onOpenPdfOrganizer: (DocumentEntity) -> Unit,
     onOpenPdfAnnotate: (DocumentEntity) -> Unit,
+    onOpenPdfEdit: (DocumentEntity) -> Unit = {},
     onOpenTemplates: () -> Unit,
     onOpenSettings: () -> Unit,
     onToggleFavorite: (DocumentEntity) -> Unit,
@@ -835,6 +837,7 @@ fun DocumentBrowserScreen(
                                     onOpenPdfTools = { onOpenPdfTools(doc) },
                                     onOpenPdfOrganizer = { onOpenPdfOrganizer(doc) },
                                     onOpenPdfAnnotate = { onOpenPdfAnnotate(doc) },
+                                    onOpenPdfEdit = { onOpenPdfEdit(doc) },
                                     onExportFile = { onExportDocument(doc, false) },
                                     onExportPdf = { onExportDocument(doc, true) },
                                     onShare = { onShareDocument(doc, false) },
@@ -867,6 +870,7 @@ fun DocumentBrowserScreen(
                                     onOpenPdfTools = { onOpenPdfTools(doc) },
                                     onOpenPdfOrganizer = { onOpenPdfOrganizer(doc) },
                                     onOpenPdfAnnotate = { onOpenPdfAnnotate(doc) },
+                                    onOpenPdfEdit = { onOpenPdfEdit(doc) },
                                     onExportFile = { onExportDocument(doc, false) },
                                     onExportPdf = { onExportDocument(doc, true) },
                                     onShare = { onShareDocument(doc, false) },
@@ -1501,6 +1505,7 @@ private fun DocumentGridCard(
     onOpenPdfTools: () -> Unit,
     onOpenPdfOrganizer: () -> Unit,
     onOpenPdfAnnotate: () -> Unit,
+    onOpenPdfEdit: () -> Unit = {},
     onExportFile: () -> Unit,
     onExportPdf: () -> Unit,
     onShare: () -> Unit,
@@ -1607,6 +1612,7 @@ private fun DocumentGridCard(
                 onOpenPdfTools = onOpenPdfTools,
                 onOpenPdfOrganizer = onOpenPdfOrganizer,
                 onOpenPdfAnnotate = onOpenPdfAnnotate,
+                onOpenPdfEdit = onOpenPdfEdit,
                 onExportFile = onExportFile,
                 onExportPdf = onExportPdf,
                 onShare = onShare,
@@ -1630,6 +1636,7 @@ private fun DocumentListRow(
     onOpenPdfTools: () -> Unit,
     onOpenPdfOrganizer: () -> Unit,
     onOpenPdfAnnotate: () -> Unit,
+    onOpenPdfEdit: () -> Unit = {},
     onExportFile: () -> Unit,
     onExportPdf: () -> Unit,
     onShare: () -> Unit,
@@ -1709,6 +1716,7 @@ private fun DocumentListRow(
                     onOpenPdfTools = onOpenPdfTools,
                     onOpenPdfOrganizer = onOpenPdfOrganizer,
                     onOpenPdfAnnotate = onOpenPdfAnnotate,
+                    onOpenPdfEdit = onOpenPdfEdit,
                     onExportFile = onExportFile,
                     onExportPdf = onExportPdf,
                     onShare = onShare,
@@ -1733,6 +1741,7 @@ private fun DocumentOverflowMenu(
     onOpenPdfTools: () -> Unit,
     onOpenPdfOrganizer: () -> Unit,
     onOpenPdfAnnotate: () -> Unit,
+    onOpenPdfEdit: () -> Unit = {},
     onExportFile: () -> Unit,
     onExportPdf: () -> Unit,
     onShare: () -> Unit,
@@ -1777,6 +1786,11 @@ private fun DocumentOverflowMenu(
                 text = { Text("Firmar / Anotar PDF", color = PdfRed) },
                 leadingIcon = { Icon(Icons.Filled.Draw, null, tint = PdfRed) },
                 onClick = { onDismiss(); onOpenPdfAnnotate() }
+            )
+            DropdownMenuItem(
+                text = { Text("Editar PDF", fontWeight = FontWeight.Medium, color = PdfRed) },
+                leadingIcon = { Icon(Icons.Filled.EditNote, null, tint = PdfRed) },
+                onClick = { onDismiss(); onOpenPdfEdit() }
             )
             DropdownMenuItem(
                 text = { Text("Exportar a DOCX", fontWeight = FontWeight.SemiBold, color = WriterBlue) },

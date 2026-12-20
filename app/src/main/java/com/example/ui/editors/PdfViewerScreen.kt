@@ -1,8 +1,12 @@
 package com.example.ui.editors
 
+import android.graphics.BitmapFactory
+import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -38,9 +42,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.automirrored.filled.CallMerge
 import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
@@ -54,10 +60,13 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LightMode
@@ -102,6 +111,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -131,16 +141,24 @@ import com.example.R
 import com.example.data.DocumentEntity
 import com.example.data.SavedSignature
 import com.example.engine.OcrTextHelper
+import com.example.engine.PdfAddedImageItem
+import com.example.engine.PdfAddedTextItem
 import com.example.engine.PdfComparisonReport
 import com.example.engine.PdfCompressionLevel
+import com.example.engine.PdfDocumentMetadata
+import com.example.engine.PdfEditEngine
+import com.example.engine.PdfEditFontFamily
+import com.example.engine.PdfEditableTextBlock
 import com.example.engine.PdfImageExportFormat
 import com.example.engine.PdfInkAnnotation
 import com.example.engine.PdfNormalizedRect
 import com.example.engine.PdfSignaturePlacement
 import com.example.engine.PdfSplitMode
+import com.example.engine.PdfTextModification
 import com.example.engine.PdfTextStampAnnotation
 import com.example.engine.PdfToDocxConverter
 import com.example.engine.PdfWatermarkOptions
+import com.example.engine.ScannerEngine
 import com.example.model.OfficeModule
 import com.example.ui.components.FocalZoomMath
 import com.example.ui.components.NotebookbarRibbon
@@ -173,7 +191,7 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val PDF_RIBBON_TABS = listOf("Archivo", "Ver", "Organizar", "Anotar")
+private val PDF_RIBBON_TABS = listOf("Archivo", "Ver", "Organizar", "Anotar", "Editar PDF")
 
 private data class PdfZoomCommit(
     val orientation: PdfViewOrientation,
@@ -204,6 +222,7 @@ fun PdfViewerScreen(
     availablePdfs: List<DocumentEntity>,
     savedSignatures: List<SavedSignature> = emptyList(),
     startInAnnotateMode: Boolean = false,
+    startInEditMode: Boolean = false,
     isDarkTheme: Boolean,
     zoomPercent: Float = 100f,
     onZoomChange: (Float) -> Unit = {},
@@ -237,6 +256,14 @@ fun PdfViewerScreen(
         overwriteExisting: Boolean,
         newTitle: String?
     ) -> Unit,
+    onSavePdfEdits: (
+        modifications: List<PdfTextModification>,
+        addedTexts: List<PdfAddedTextItem>,
+        addedImages: List<PdfAddedImageItem>,
+        metadataUpdate: PdfDocumentMetadata?,
+        overwriteExisting: Boolean,
+        newTitle: String?
+    ) -> Unit = { _, _, _, _, _, _ -> },
     onSaveReusableSignature: (name: String, strokes: List<List<Pair<Float, Float>>>, colorArgb: Int) -> Unit = { _, _, _ -> },
     onDeleteReusableSignature: (String) -> Unit = {},
     onCompressPdf: (level: PdfCompressionLevel, outputTitle: String) -> Unit,
@@ -313,8 +340,20 @@ fun PdfViewerScreen(
     var aiSourceText by remember { mutableStateOf("") }
 
     // Estado de anotaciones / firma
-    var activeTool by remember(entity.id, startInAnnotateMode) {
-        mutableStateOf(if (startInAnnotateMode) PdfAnnotationTool.PEN else PdfAnnotationTool.NONE)
+    var activeTool by remember(entity.id, startInAnnotateMode, startInEditMode) {
+        mutableStateOf(
+            when {
+                startInEditMode -> PdfAnnotationTool.EDIT_MODIFY_TEXT
+                startInAnnotateMode -> PdfAnnotationTool.PEN
+                else -> PdfAnnotationTool.NONE
+            }
+        )
+    }
+    LaunchedEffect(entity.id, startInAnnotateMode, startInEditMode) {
+        when {
+            startInEditMode && openMenuIndex != 4 -> onToggleMenu(4)
+            startInAnnotateMode && openMenuIndex != 3 -> onToggleMenu(3)
+        }
     }
     var activeInkColor by remember { mutableIntStateOf(android.graphics.Color.rgb(211, 47, 47)) }
     val inkStrokes = remember(entity.id, entity.lastModified) { mutableStateListOf<PdfInkAnnotation>() }
@@ -323,6 +362,48 @@ fun PdfViewerScreen(
     val annotationHistory = remember(entity.id, entity.lastModified) { mutableStateListOf<Int>() } // 0=ink, 1=stamp, 2=sig
     var pendingStampDraft by remember { mutableStateOf<Triple<String, Boolean, Int>?>(null) }
     var pendingSignature by remember { mutableStateOf<SavedSignature?>(null) }
+
+    // Estado de edición directa del PDF (añadir/modificar texto, imágenes e información del documento)
+    val detectedTextBlocksByPage = remember(entity.id, entity.lastModified) {
+        mutableStateMapOf<Int, List<PdfEditableTextBlock>>()
+    }
+    var isLoadingEditBlocksPage by remember { mutableStateOf(false) }
+    val editModifications = remember(entity.id, entity.lastModified) { mutableStateListOf<PdfTextModification>() }
+    val editAddedTexts = remember(entity.id, entity.lastModified) { mutableStateListOf<PdfAddedTextItem>() }
+    val editAddedImages = remember(entity.id, entity.lastModified) { mutableStateListOf<PdfAddedImageItem>() }
+    val editHistory = remember(entity.id, entity.lastModified) { mutableStateListOf<Int>() } // 0=mod, 1=addText, 2=addImg
+    var pendingMetadataUpdate by remember(entity.id, entity.lastModified) { mutableStateOf<PdfDocumentMetadata?>(null) }
+
+    var pendingAddTextTap by remember { mutableStateOf<Triple<Int, Float, Float>?>(null) }
+    var pendingModifyBlockTarget by remember { mutableStateOf<Pair<PdfEditableTextBlock, Int>?>(null) }
+    var editingExistingMod by remember { mutableStateOf<PdfTextModification?>(null) }
+    var editingAddedTextItem by remember { mutableStateOf<PdfAddedTextItem?>(null) }
+    var pendingEditImageFile by remember { mutableStateOf<Pair<File, Float>?>(null) }
+    var showEditableBlocksListDialog by remember { mutableStateOf(false) }
+    var showMetadataEditDialog by remember { mutableStateOf(false) }
+    var loadedMetadataForDialog by remember { mutableStateOf<PdfDocumentMetadata?>(null) }
+    var showSaveEditsDialog by remember { mutableStateOf(false) }
+
+    val pickEditImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val imported = ScannerEngine.importUriToScanFile(context, uri)
+                if (imported != null) {
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(imported.absolutePath, opts)
+                    val ratio = if (opts.outHeight > 0 && opts.outWidth > 0) {
+                        (opts.outWidth.toFloat() / opts.outHeight.toFloat()).coerceIn(0.25f, 3.5f)
+                    } else 1.33f
+                    pendingEditImageFile = imported to ratio
+                    activeTool = PdfAnnotationTool.EDIT_ADD_IMAGE
+                } else {
+                    onShowMessage("No se pudo cargar la imagen seleccionada.")
+                }
+            }
+        }
+    }
 
     fun loadFullTextForPdfTool(onLoaded: (String) -> Unit) {
         if (isExtractingTextTool) return
@@ -424,6 +505,19 @@ fun PdfViewerScreen(
         }
     }
 
+    LaunchedEffect(activeTool, currentPageNumber, entity.filePath, entity.lastModified, reloadNonce) {
+        if (activeTool == PdfAnnotationTool.EDIT_MODIFY_TEXT || openMenuIndex == 4) {
+            val pIdx = (currentPageNumber - 1).coerceAtLeast(0)
+            if (pIdx !in detectedTextBlocksByPage) {
+                isLoadingEditBlocksPage = true
+                PdfEditEngine.extractEditableTextBlocks(context, pdfFile, pIdx).onSuccess { list ->
+                    detectedTextBlocksByPage[pIdx] = list
+                }
+                isLoadingEditBlocksPage = false
+            }
+        }
+    }
+
     val backdropColor = if (isDarkTheme) CanvasBackdropDark else CanvasBackdropLight
 
     Column(
@@ -505,15 +599,32 @@ fun PdfViewerScreen(
                         icon = Icons.Filled.Draw,
                         contentDescription = "Firmar y anotar",
                         accentColor = PdfRed,
-                        active = openMenuIndex == 3 && activeTool != PdfAnnotationTool.NONE,
+                        active = openMenuIndex == 3,
                         testTag = "pdf_quick_annotate_btn",
                         onClick = {
-                            if (activeTool == PdfAnnotationTool.NONE) {
-                                activeTool = PdfAnnotationTool.PEN
-                                onToggleMenu(3)
-                            } else {
+                            if (openMenuIndex == 3) {
                                 activeTool = PdfAnnotationTool.NONE
                                 onCloseMenu()
+                            } else {
+                                activeTool = PdfAnnotationTool.PEN
+                                onToggleMenu(3)
+                            }
+                        }
+                    )
+
+                    OfficeToolbarButton(
+                        icon = Icons.Filled.EditNote,
+                        contentDescription = "Editar PDF",
+                        accentColor = PdfRed,
+                        active = openMenuIndex == 4,
+                        testTag = "pdf_quick_edit_btn",
+                        onClick = {
+                            if (openMenuIndex == 4) {
+                                activeTool = PdfAnnotationTool.NONE
+                                onCloseMenu()
+                            } else {
+                                activeTool = PdfAnnotationTool.EDIT_MODIFY_TEXT
+                                onToggleMenu(4)
                             }
                         }
                     )
@@ -682,6 +793,24 @@ fun PdfViewerScreen(
                                 onClick = { showOverflowMenu = false; showUnlockDialog = true }
                             )
                             HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Firmar y anotar PDF", color = PdfRed) },
+                                leadingIcon = { Icon(Icons.Filled.Draw, null, tint = PdfRed) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    activeTool = PdfAnnotationTool.PEN
+                                    onToggleMenu(3)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Editar PDF (texto e info)", fontWeight = FontWeight.SemiBold, color = PdfRed) },
+                                leadingIcon = { Icon(Icons.Filled.EditNote, null, tint = PdfRed) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    activeTool = PdfAnnotationTool.EDIT_MODIFY_TEXT
+                                    onToggleMenu(4)
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text("Rellenar formulario") },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.Assignment, null, tint = PdfRed) },
@@ -1141,6 +1270,123 @@ fun PdfViewerScreen(
                         )
                     }
                 }
+
+                4 -> { // EDITAR PDF
+                    val hasPendingEdits = editModifications.isNotEmpty() ||
+                        editAddedTexts.isNotEmpty() ||
+                        editAddedImages.isNotEmpty() ||
+                        pendingMetadataUpdate != null
+                    RibbonGroup("Texto y contenido") {
+                        RibbonActionButton(
+                            icon = Icons.Filled.PanTool,
+                            label = "Navegar",
+                            accentColor = PdfRed,
+                            active = activeTool == PdfAnnotationTool.NONE,
+                            onClick = { activeTool = PdfAnnotationTool.NONE }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.Edit,
+                            label = "Modificar texto",
+                            accentColor = PdfRed,
+                            active = activeTool == PdfAnnotationTool.EDIT_MODIFY_TEXT,
+                            testTag = "pdf_edit_modify_text_btn",
+                            onClick = { activeTool = PdfAnnotationTool.EDIT_MODIFY_TEXT }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.TextFields,
+                            label = "Añadir texto",
+                            accentColor = PdfRed,
+                            active = activeTool == PdfAnnotationTool.EDIT_ADD_TEXT,
+                            testTag = "pdf_edit_add_text_btn",
+                            onClick = { activeTool = PdfAnnotationTool.EDIT_ADD_TEXT }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.AutoMirrored.Filled.FormatListBulleted,
+                            label = "Lista textos",
+                            accentColor = PdfRed,
+                            onClick = {
+                                val pIdx = (currentPageNumber - 1).coerceAtLeast(0)
+                                if (pIdx !in detectedTextBlocksByPage) {
+                                    scope.launch {
+                                        isLoadingEditBlocksPage = true
+                                        PdfEditEngine.extractEditableTextBlocks(context, pdfFile, pIdx).onSuccess { list ->
+                                            detectedTextBlocksByPage[pIdx] = list
+                                        }
+                                        isLoadingEditBlocksPage = false
+                                    }
+                                }
+                                showEditableBlocksListDialog = true
+                            }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.AddPhotoAlternate,
+                            label = "Imagen",
+                            accentColor = PdfRed,
+                            active = activeTool == PdfAnnotationTool.EDIT_ADD_IMAGE,
+                            onClick = { pickEditImageLauncher.launch("image/*") }
+                        )
+                    }
+                    RibbonGroup("Documento") {
+                        RibbonActionButton(
+                            icon = Icons.Filled.Info,
+                            label = "Info PDF",
+                            accentColor = PdfRed,
+                            active = pendingMetadataUpdate != null,
+                            testTag = "pdf_edit_metadata_btn",
+                            onClick = {
+                                scope.launch {
+                                    val meta = pendingMetadataUpdate
+                                        ?: PdfEditEngine.readPdfMetadata(context, pdfFile).getOrElse {
+                                            onShowMessage(it.localizedMessage ?: "No se pudieron leer los metadatos.")
+                                            return@launch
+                                        }
+                                    loadedMetadataForDialog = meta
+                                    showMetadataEditDialog = true
+                                }
+                            }
+                        )
+                    }
+                    RibbonGroup("Cambios", showEndDivider = false) {
+                        RibbonActionButton(
+                            icon = Icons.AutoMirrored.Filled.Undo,
+                            label = "Deshacer",
+                            accentColor = PdfRed,
+                            onClick = {
+                                when (editHistory.removeLastOrNull()) {
+                                    0 -> editModifications.removeLastOrNull()
+                                    1 -> editAddedTexts.removeLastOrNull()
+                                    2 -> editAddedImages.removeLastOrNull()
+                                }
+                            }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.DeleteSweep,
+                            label = "Limpiar",
+                            accentColor = PdfRed,
+                            onClick = {
+                                editModifications.clear()
+                                editAddedTexts.clear()
+                                editAddedImages.clear()
+                                editHistory.clear()
+                                pendingMetadataUpdate = null
+                            }
+                        )
+                        RibbonActionButton(
+                            icon = Icons.Filled.Save,
+                            label = "Guardar PDF",
+                            accentColor = PdfRed,
+                            active = hasPendingEdits,
+                            testTag = "pdf_edit_save_btn",
+                            onClick = {
+                                if (hasPendingEdits) {
+                                    showSaveEditsDialog = true
+                                } else {
+                                    onShowMessage("Toca un texto para modificarlo, añade texto/imagen o edita Info PDF.")
+                                }
+                            }
+                        )
+                    }
+                }
             }
         }
 
@@ -1163,6 +1409,9 @@ fun PdfViewerScreen(
                             PdfAnnotationTool.HIGHLIGHTER -> "Modo Resaltador: desliza sobre el texto"
                             PdfAnnotationTool.TEXT_STAMP_PLACE -> "Toca la página donde colocar «${pendingStampDraft?.first.orEmpty()}»"
                             PdfAnnotationTool.SIGNATURE_PLACE -> "Toca la página donde estampar «${pendingSignature?.name.orEmpty()}»"
+                            PdfAnnotationTool.EDIT_MODIFY_TEXT -> "Editar texto: toca cualquier texto recuadrado de la página para modificarlo o borrarlo"
+                            PdfAnnotationTool.EDIT_ADD_TEXT -> "Añadir texto: toca cualquier punto de la página para escribir"
+                            PdfAnnotationTool.EDIT_ADD_IMAGE -> "Insertar imagen: toca donde colocar la imagen en la página"
                             PdfAnnotationTool.NONE -> ""
                         },
                         style = MaterialTheme.typography.labelMedium,
@@ -1558,10 +1807,16 @@ fun PdfViewerScreen(
                     val inkByPage = remember(inkStrokes.toList()) { inkStrokes.groupBy { it.pageIndex } }
                     val stampsByPage = remember(textStamps.toList()) { textStamps.groupBy { it.pageIndex } }
                     val sigsByPage = remember(signaturePlacements.toList()) { signaturePlacements.groupBy { it.pageIndex } }
+                    val editModsByPage = remember(editModifications.toList()) { editModifications.groupBy { it.pageIndex } }
+                    val editTextsByPage = remember(editAddedTexts.toList()) { editAddedTexts.groupBy { it.pageIndex } }
+                    val editImgsByPage = remember(editAddedImages.toList()) { editAddedImages.groupBy { it.pageIndex } }
 
                     val scrollEnabled = activeTool == PdfAnnotationTool.NONE ||
                         activeTool == PdfAnnotationTool.TEXT_STAMP_PLACE ||
-                        activeTool == PdfAnnotationTool.SIGNATURE_PLACE
+                        activeTool == PdfAnnotationTool.SIGNATURE_PLACE ||
+                        activeTool == PdfAnnotationTool.EDIT_ADD_TEXT ||
+                        activeTool == PdfAnnotationTool.EDIT_MODIFY_TEXT ||
+                        activeTool == PdfAnnotationTool.EDIT_ADD_IMAGE
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1746,6 +2001,10 @@ fun PdfViewerScreen(
                                         pageInkStrokes = inkByPage[pageIdx].orEmpty(),
                                         pageTextStamps = stampsByPage[pageIdx].orEmpty(),
                                         pageSignatures = sigsByPage[pageIdx].orEmpty(),
+                                        pageDetectedTextBlocks = detectedTextBlocksByPage[pageIdx].orEmpty(),
+                                        pageTextModifications = editModsByPage[pageIdx].orEmpty(),
+                                        pageAddedTexts = editTextsByPage[pageIdx].orEmpty(),
+                                        pageAddedImages = editImgsByPage[pageIdx].orEmpty(),
                                         onAddInkStroke = { stroke ->
                                             inkStrokes.add(stroke)
                                             annotationHistory.add(0)
@@ -1786,6 +2045,35 @@ fun PdfViewerScreen(
                                                 pendingSignature = null
                                                 activeTool = PdfAnnotationTool.NONE
                                             }
+                                        },
+                                        onTapAddEditText = { fx, fy ->
+                                            pendingAddTextTap = Triple(pageIdx, fx, fy)
+                                        },
+                                        onTapPlaceEditImage = { fx, fy ->
+                                            pendingEditImageFile?.let { (file, ratio) ->
+                                                editAddedImages.add(
+                                                    PdfAddedImageItem(
+                                                        pageIndex = pageIdx,
+                                                        xFraction = fx,
+                                                        yFraction = fy,
+                                                        widthFraction = 0.28f,
+                                                        aspectRatio = ratio,
+                                                        imageFile = file
+                                                    )
+                                                )
+                                                editHistory.add(2)
+                                                pendingEditImageFile = null
+                                                activeTool = PdfAnnotationTool.EDIT_MODIFY_TEXT
+                                            }
+                                        },
+                                        onTapDetectedTextBlock = { block, sampledBg ->
+                                            pendingModifyBlockTarget = block to sampledBg
+                                        },
+                                        onTapExistingModification = { mod ->
+                                            editingExistingMod = mod
+                                        },
+                                        onTapAddedEditText = { item ->
+                                            editingAddedTextItem = item
                                         }
                                     )
                                 }
@@ -1819,6 +2107,10 @@ fun PdfViewerScreen(
                                         pageInkStrokes = inkByPage[pageIdx].orEmpty(),
                                         pageTextStamps = stampsByPage[pageIdx].orEmpty(),
                                         pageSignatures = sigsByPage[pageIdx].orEmpty(),
+                                        pageDetectedTextBlocks = detectedTextBlocksByPage[pageIdx].orEmpty(),
+                                        pageTextModifications = editModsByPage[pageIdx].orEmpty(),
+                                        pageAddedTexts = editTextsByPage[pageIdx].orEmpty(),
+                                        pageAddedImages = editImgsByPage[pageIdx].orEmpty(),
                                         onAddInkStroke = { stroke ->
                                             inkStrokes.add(stroke)
                                             annotationHistory.add(0)
@@ -1859,6 +2151,35 @@ fun PdfViewerScreen(
                                                 pendingSignature = null
                                                 activeTool = PdfAnnotationTool.NONE
                                             }
+                                        },
+                                        onTapAddEditText = { fx, fy ->
+                                            pendingAddTextTap = Triple(pageIdx, fx, fy)
+                                        },
+                                        onTapPlaceEditImage = { fx, fy ->
+                                            pendingEditImageFile?.let { (file, ratio) ->
+                                                editAddedImages.add(
+                                                    PdfAddedImageItem(
+                                                        pageIndex = pageIdx,
+                                                        xFraction = fx,
+                                                        yFraction = fy,
+                                                        widthFraction = 0.28f,
+                                                        aspectRatio = ratio,
+                                                        imageFile = file
+                                                    )
+                                                )
+                                                editHistory.add(2)
+                                                pendingEditImageFile = null
+                                                activeTool = PdfAnnotationTool.EDIT_MODIFY_TEXT
+                                            }
+                                        },
+                                        onTapDetectedTextBlock = { block, sampledBg ->
+                                            pendingModifyBlockTarget = block to sampledBg
+                                        },
+                                        onTapExistingModification = { mod ->
+                                            editingExistingMod = mod
+                                        },
+                                        onTapAddedEditText = { item ->
+                                            editingAddedTextItem = item
                                         }
                                     )
                                 }
@@ -1985,4 +2306,216 @@ fun PdfViewerScreen(
         onShowMessage = onShowMessage,
         isExtractingTextTool = isExtractingTextTool
     )
+
+    // Diálogos específicos de Editar PDF
+    pendingAddTextTap?.let { (pIdx, fx, fy) ->
+        PdfAddOrModifyTextDialog(
+            title = "Añadir texto (Pág. ${pIdx + 1})",
+            initialText = "",
+            initialFontSizePt = 13f,
+            initialFontFamily = PdfEditFontFamily.SANS,
+            initialBold = false,
+            initialItalic = false,
+            initialColorArgb = AndroidColor.rgb(15, 23, 42),
+            allowDeleteText = false,
+            onDismiss = { pendingAddTextTap = null },
+            onConfirm = { newTxt, sz, fam, bold, italic, colorArgb ->
+                if (newTxt.isNotBlank()) {
+                    editAddedTexts.add(
+                        PdfAddedTextItem(
+                            pageIndex = pIdx,
+                            xFraction = fx,
+                            yFraction = fy,
+                            text = newTxt,
+                            fontSizePt = sz,
+                            fontFamily = fam,
+                            isBold = bold,
+                            isItalic = italic,
+                            colorArgb = colorArgb
+                        )
+                    )
+                    editHistory.add(1)
+                }
+                pendingAddTextTap = null
+            }
+        )
+    }
+
+    pendingModifyBlockTarget?.let { (block, sampledBg) ->
+        PdfAddOrModifyTextDialog(
+            title = "Modificar texto del PDF",
+            initialText = block.originalText,
+            initialFontSizePt = block.fontSizePt,
+            initialFontFamily = block.fontFamily,
+            initialBold = block.isBold,
+            initialItalic = block.isItalic,
+            initialColorArgb = AndroidColor.rgb(15, 23, 42),
+            allowDeleteText = true,
+            deleteButtonLabel = "Borrar texto del PDF",
+            onDismiss = { pendingModifyBlockTarget = null },
+            onDelete = {
+                editModifications.removeAll { it.originalBlock.id == block.id }
+                editModifications.add(
+                    PdfTextModification(
+                        pageIndex = block.pageIndex,
+                        originalBlock = block,
+                        newText = "",
+                        fontSizePt = block.fontSizePt,
+                        fontFamily = block.fontFamily,
+                        isBold = block.isBold,
+                        isItalic = block.isItalic,
+                        textColorArgb = AndroidColor.rgb(15, 23, 42),
+                        backgroundColorArgb = sampledBg
+                    )
+                )
+                editHistory.add(0)
+                pendingModifyBlockTarget = null
+            },
+            onConfirm = { newTxt, sz, fam, bold, italic, colorArgb ->
+                editModifications.removeAll { it.originalBlock.id == block.id }
+                editModifications.add(
+                    PdfTextModification(
+                        pageIndex = block.pageIndex,
+                        originalBlock = block,
+                        newText = newTxt,
+                        fontSizePt = sz,
+                        fontFamily = fam,
+                        isBold = bold,
+                        isItalic = italic,
+                        textColorArgb = colorArgb,
+                        backgroundColorArgb = sampledBg
+                    )
+                )
+                editHistory.add(0)
+                pendingModifyBlockTarget = null
+            }
+        )
+    }
+
+    editingExistingMod?.let { mod ->
+        PdfAddOrModifyTextDialog(
+            title = "Editar cambio de texto",
+            initialText = mod.newText,
+            initialFontSizePt = mod.fontSizePt,
+            initialFontFamily = mod.fontFamily,
+            initialBold = mod.isBold,
+            initialItalic = mod.isItalic,
+            initialColorArgb = mod.textColorArgb,
+            allowDeleteText = true,
+            deleteButtonLabel = "Restaurar texto original",
+            onDismiss = { editingExistingMod = null },
+            onDelete = {
+                editModifications.removeAll { it.id == mod.id }
+                editingExistingMod = null
+            },
+            onConfirm = { newTxt, sz, fam, bold, italic, colorArgb ->
+                val idx = editModifications.indexOfFirst { it.id == mod.id }
+                if (idx >= 0) {
+                    editModifications[idx] = mod.copy(
+                        newText = newTxt,
+                        fontSizePt = sz,
+                        fontFamily = fam,
+                        isBold = bold,
+                        isItalic = italic,
+                        textColorArgb = colorArgb
+                    )
+                }
+                editingExistingMod = null
+            }
+        )
+    }
+
+    editingAddedTextItem?.let { item ->
+        PdfAddOrModifyTextDialog(
+            title = "Editar texto añadido",
+            initialText = item.text,
+            initialFontSizePt = item.fontSizePt,
+            initialFontFamily = item.fontFamily,
+            initialBold = item.isBold,
+            initialItalic = item.isItalic,
+            initialColorArgb = item.colorArgb,
+            allowDeleteText = true,
+            deleteButtonLabel = "Quitar este texto",
+            onDismiss = { editingAddedTextItem = null },
+            onDelete = {
+                editAddedTexts.removeAll { it.id == item.id }
+                editingAddedTextItem = null
+            },
+            onConfirm = { newTxt, sz, fam, bold, italic, colorArgb ->
+                if (newTxt.isBlank()) {
+                    editAddedTexts.removeAll { it.id == item.id }
+                } else {
+                    val idx = editAddedTexts.indexOfFirst { it.id == item.id }
+                    if (idx >= 0) {
+                        editAddedTexts[idx] = item.copy(
+                            text = newTxt,
+                            fontSizePt = sz,
+                            fontFamily = fam,
+                            isBold = bold,
+                            isItalic = italic,
+                            colorArgb = colorArgb
+                        )
+                    }
+                }
+                editingAddedTextItem = null
+            }
+        )
+    }
+
+    if (showEditableBlocksListDialog) {
+        val activePageIdx = (currentPageNumber - 1).coerceAtLeast(0)
+        PdfEditableBlocksPickerDialog(
+            pageNumber = activePageIdx + 1,
+            blocks = detectedTextBlocksByPage[activePageIdx].orEmpty(),
+            isLoading = isLoadingEditBlocksPage,
+            onDismiss = { showEditableBlocksListDialog = false },
+            onSelectBlock = { block ->
+                showEditableBlocksListDialog = false
+                val existing = editModifications.firstOrNull { it.originalBlock.id == block.id }
+                if (existing != null) {
+                    editingExistingMod = existing
+                } else {
+                    pendingModifyBlockTarget = block to AndroidColor.WHITE
+                }
+            }
+        )
+    }
+
+    if (showMetadataEditDialog) {
+        val initialMeta = loadedMetadataForDialog ?: PdfDocumentMetadata()
+        PdfDocumentMetadataDialog(
+            initialMetadata = initialMeta,
+            onDismiss = { showMetadataEditDialog = false },
+            onConfirm = { updated ->
+                pendingMetadataUpdate = updated
+                showMetadataEditDialog = false
+                onShowMessage("Información preparada; pulsa «Guardar PDF» para grabarla.")
+            }
+        )
+    }
+
+    if (showSaveEditsDialog) {
+        PdfSaveEditsDialog(
+            sourceTitle = entity.title,
+            modificationsCount = editModifications.size,
+            addedTextsCount = editAddedTexts.size,
+            addedImagesCount = editAddedImages.size,
+            hasMetadataUpdate = pendingMetadataUpdate != null,
+            onDismiss = { showSaveEditsDialog = false },
+            onConfirm = { overwrite, newTitle ->
+                showSaveEditsDialog = false
+                val mods = editModifications.toList()
+                val adds = editAddedTexts.toList()
+                val imgs = editAddedImages.toList()
+                val meta = pendingMetadataUpdate
+                editModifications.clear()
+                editAddedTexts.clear()
+                editAddedImages.clear()
+                editHistory.clear()
+                pendingMetadataUpdate = null
+                activeTool = PdfAnnotationTool.NONE
+                onSavePdfEdits(mods, adds, imgs, meta, overwrite, newTitle)
+            }
+        )
+    }
 }

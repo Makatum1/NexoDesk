@@ -136,6 +136,68 @@ object WriterCodec {
         return map
     }
 
+    private fun parseDocxHeaderOrFooter(bytes: ByteArray?): Pair<String, Boolean> {
+        if (bytes == null) return "" to false
+        val sb = StringBuilder()
+        var hasPageField = false
+        var inText = false
+        var inInstrText = false
+        var fldSimpleDepth = 0
+        runCatching {
+            val parser = Xml.newPullParser()
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+            parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
+            var evt = parser.eventType
+            while (evt != XmlPullParser.END_DOCUMENT) {
+                when (evt) {
+                    XmlPullParser.START_TAG -> {
+                        when (localName(parser.name)) {
+                            "p" -> if (sb.isNotEmpty() && !sb.endsWith(" ")) sb.append(' ')
+                            "t" -> inText = true
+                            "instrText" -> inInstrText = true
+                            "fldSimple" -> {
+                                fldSimpleDepth++
+                                val instr = attrValue(parser, "instr").uppercase()
+                                if (instr.contains("PAGE") && !instr.contains("NUMPAGES")) {
+                                    hasPageField = true
+                                }
+                            }
+                        }
+                    }
+                    XmlPullParser.TEXT -> {
+                        val txt = parser.text.orEmpty()
+                        if (inInstrText) {
+                            val up = txt.uppercase()
+                            if (up.contains("PAGE") && !up.contains("NUMPAGES")) {
+                                hasPageField = true
+                            }
+                        } else if (inText && fldSimpleDepth == 0) {
+                            sb.append(txt)
+                        }
+                    }
+                    XmlPullParser.END_TAG -> {
+                        when (localName(parser.name)) {
+                            "t" -> inText = false
+                            "instrText" -> inInstrText = false
+                            "fldSimple" -> if (fldSimpleDepth > 0) fldSimpleDepth--
+                        }
+                    }
+                }
+                evt = parser.next()
+            }
+        }
+        var text = sb.toString().trim()
+        if (hasPageField) {
+            text = when {
+                text.endsWith("• Página") -> text.removeSuffix("• Página").trim()
+                text.endsWith("• Pagina") -> text.removeSuffix("• Pagina").trim()
+                text.equals("Página", ignoreCase = true) || text.equals("Pagina", ignoreCase = true) -> ""
+                else -> text
+            }
+        }
+        return text to hasPageField
+    }
+
     private fun readDocx(input: InputStream, title: String, mediaDir: File? = null): WriterDocument {
         val entries = readZipEntries(input)
         val docXml = entries["word/document.xml"]
@@ -171,6 +233,7 @@ object WriterCodec {
         var pHighlight: String? = null
         var pFontSize = 14f
         var pFontName = "Roboto"
+        var pIndentLevel = 0
         var rBold = false
         var rItalic = false
         var rUnderline = false
@@ -236,6 +299,7 @@ object WriterCodec {
                             pHighlight = null
                             pFontSize = 14f
                             pFontName = "Roboto"
+                            pIndentLevel = 0
                         }
                         "pPr" -> if (inParagraph) inParagraphProps = true
                         "r" -> if (inParagraph && !inTableCell) {
@@ -301,6 +365,12 @@ object WriterCodec {
                                 if (inRun && !inParagraphProps) rColor = "#$hex" else pColor = "#$hex"
                             }
                         }
+                        "ind" -> if (inParagraph) {
+                            val leftTwips = attrValue(parser, "left").toIntOrNull() ?: 0
+                            if (leftTwips > 0 && currentKind == ParagraphKind.NORMAL) {
+                                pIndentLevel = (leftTwips / 360).coerceIn(0, 4)
+                            }
+                        }
                         "highlight" -> if (inParagraph) {
                             val rawH = attrValue(parser, "val").lowercase()
                             val mappedHex = when (rawH) {
@@ -308,10 +378,18 @@ object WriterCodec {
                                 "green" -> "#BBF7D0"
                                 "cyan", "blue" -> "#BFDBFE"
                                 "magenta", "pink" -> "#FBCFE8"
+                                "red" -> "#FECACA"
+                                "lightgray", "darkgray" -> "#E2E8F0"
                                 else -> if (rawH.startsWith("#")) rawH else null
                             }
                             if (mappedHex != null) {
                                 if (inRun && !inParagraphProps) rHighlight = mappedHex else pHighlight = mappedHex
+                            }
+                        }
+                        "shd" -> if (inParagraph && inRun && !inParagraphProps) {
+                            val fillHex = attrValue(parser, "fill")
+                            if (fillHex.length == 6 && !fillHex.equals("auto", ignoreCase = true) && !fillHex.equals("FFFFFF", ignoreCase = true)) {
+                                rHighlight = "#$fillHex"
                             }
                         }
                         "sz" -> if (inParagraph) {
@@ -385,7 +463,8 @@ object WriterCodec {
                                     fontFamilyName = rFontName ?: pFontName,
                                     textColorHex = rColor ?: pColor,
                                     highlightColorHex = rHighlight ?: pHighlight,
-                                    align = currentAlign
+                                    align = currentAlign,
+                                    indentLevel = pIndentLevel
                                 )
                                 currentRunSegments.add(runStr to resolvedStyle)
                             }
@@ -406,7 +485,8 @@ object WriterCodec {
                                         fontFamilyName = pFontName,
                                         textColorHex = pColor,
                                         highlightColorHex = pHighlight,
-                                        align = currentAlign
+                                        align = currentAlign,
+                                        indentLevel = pIndentLevel
                                     )
                                     val spans = mutableListOf<WriterCharacterSpan>()
                                     var posAcc = 0
@@ -456,12 +536,26 @@ object WriterCodec {
             eventType = parser.next()
         }
 
+        val (parsedHeaderText, headerHasPage) = parseDocxHeaderOrFooter(
+            entries["word/header1.xml"] ?: entries.entries.firstOrNull {
+                it.key.startsWith("word/header") && it.key.endsWith(".xml")
+            }?.value
+        )
+        val (parsedFooterText, footerHasPage) = parseDocxHeaderOrFooter(
+            entries["word/footer1.xml"] ?: entries.entries.firstOrNull {
+                it.key.startsWith("word/footer") && it.key.endsWith(".xml")
+            }?.value
+        )
+
         return WriterDocument(
             title = title,
             format = DocumentFormat.DOCX,
             blocks = blocks.ifEmpty { listOf(WriterBlock.Paragraph(text = "")) },
             orientation = docOrientation,
-            pageSize = docPageSize
+            pageSize = docPageSize,
+            headerText = parsedHeaderText,
+            footerText = parsedFooterText,
+            showPageNumbers = headerHasPage || footerHasPage
         )
     }
 
@@ -473,10 +567,17 @@ object WriterCodec {
     )
 
     private fun writeDocx(document: WriterDocument, output: OutputStream) {
+        val pgW = document.pageSize.widthTwips(document.orientation)
+        val pgH = document.pageSize.heightTwips(document.orientation)
+        val orientAttr = if (document.orientation == PageOrientation.LANDSCAPE) " w:orient=\"landscape\"" else ""
+        val marginTwips = (WriterPaginator.marginPtFromDp(document.pageMarginDp) * 20).toInt().coerceIn(400, 2880)
+        val printableWidthTwips = (pgW - marginTwips * 2).coerceAtLeast(3600)
+        val maxImgCxEmu = printableWidthTwips.toLong() * 635L
+
         val bodyXml = StringBuilder()
         val mediaEntries = mutableListOf<EmbeddedMediaEntry>()
         var numberedCounter = 1
-        var nextImageIndex = 1
+        var nextRelId = 2 // rId1 = styles.xml
 
         document.blocks.forEach { block ->
             when (block) {
@@ -489,7 +590,7 @@ object WriterCodec {
                         ParagraphKind.CODE -> "Code"
                         ParagraphKind.BULLET -> "ListBullet"
                         ParagraphKind.NUMBERED -> "ListNumber"
-                        ParagraphKind.NORMAL -> null
+                        ParagraphKind.NORMAL -> "Normal"
                     }
                     val jc = when (block.style.align) {
                         TextAlignOption.LEFT -> "left"
@@ -497,6 +598,16 @@ object WriterCodec {
                         TextAlignOption.RIGHT -> "right"
                         TextAlignOption.JUSTIFY -> "both"
                     }
+                    val (spaceBefore, spaceAfter) = when (block.kind) {
+                        ParagraphKind.HEADING_1 -> 240 to 100
+                        ParagraphKind.HEADING_2 -> 200 to 80
+                        ParagraphKind.HEADING_3 -> 160 to 60
+                        ParagraphKind.BULLET, ParagraphKind.NUMBERED -> 20 to 60
+                        ParagraphKind.QUOTE, ParagraphKind.CODE -> 100 to 120
+                        ParagraphKind.NORMAL -> 0 to 100
+                    }
+                    val lineTwips = (block.style.lineSpacingMultiplier * 240f).toInt().coerceIn(240, 480)
+                    val baseIndentTwips = (block.style.indentLevel * 360).coerceAtLeast(0)
                     val prefix = when (block.kind) {
                         ParagraphKind.BULLET -> "• "
                         ParagraphKind.NUMBERED -> "${numberedCounter++}. "
@@ -506,27 +617,58 @@ object WriterCodec {
                         val colorHex = st.textColorHex.removePrefix("#").take(6).ifEmpty { "171C24" }
                         val halfPts = (st.fontSizeSp * 2).toInt().coerceIn(16, 96)
                         bodyXml.append("<w:rPr>")
-                        bodyXml.append("<w:rFonts w:ascii=\"${escapeXml(st.fontFamilyName)}\" w:hAnsi=\"${escapeXml(st.fontFamilyName)}\"/>")
+                        bodyXml.append(
+                            "<w:rFonts w:ascii=\"${escapeXml(st.fontFamilyName)}\" " +
+                                "w:hAnsi=\"${escapeXml(st.fontFamilyName)}\" " +
+                                "w:cs=\"${escapeXml(st.fontFamilyName)}\"/>"
+                        )
                         if (st.bold) bodyXml.append("<w:b/>")
                         if (st.italic) bodyXml.append("<w:i/>")
                         if (st.underline) bodyXml.append("<w:u w:val=\"single\"/>")
                         if (st.strikethrough) bodyXml.append("<w:strike/>")
                         bodyXml.append("<w:color w:val=\"$colorHex\"/>")
                         st.highlightColorHex?.let { hl ->
-                            val hlVal = when (hl.uppercase()) {
-                                "#FEF08A" -> "yellow"
-                                "#BBF7D0" -> "green"
-                                "#BFDBFE" -> "cyan"
-                                "#FBCFE8" -> "magenta"
-                                else -> "yellow"
+                            val cleanHl = hl.removePrefix("#").uppercase()
+                            val namedHl = when (cleanHl) {
+                                "FEF08A" -> "yellow"
+                                "BBF7D0" -> "green"
+                                "BFDBFE" -> "cyan"
+                                "FBCFE8" -> "magenta"
+                                else -> null
                             }
-                            bodyXml.append("<w:highlight w:val=\"$hlVal\"/>")
+                            if (namedHl != null) {
+                                bodyXml.append("<w:highlight w:val=\"$namedHl\"/>")
+                            } else if (cleanHl.length == 6) {
+                                bodyXml.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"$cleanHl\"/>")
+                            }
                         }
-                        bodyXml.append("<w:sz w:val=\"$halfPts\"/>")
+                        bodyXml.append("<w:sz w:val=\"$halfPts\"/><w:szCs w:val=\"$halfPts\"/>")
                         bodyXml.append("</w:rPr>")
                     }
                     bodyXml.append("<w:p><w:pPr>")
-                    if (styleId != null) bodyXml.append("<w:pStyle w:val=\"$styleId\"/>")
+                    bodyXml.append("<w:pStyle w:val=\"$styleId\"/>")
+                    if (block.kind == ParagraphKind.HEADING_1 || block.kind == ParagraphKind.HEADING_2 || block.kind == ParagraphKind.HEADING_3) {
+                        bodyXml.append("<w:keepNext/>")
+                    }
+                    bodyXml.append("<w:spacing w:before=\"$spaceBefore\" w:after=\"$spaceAfter\" w:line=\"$lineTwips\" w:lineRule=\"auto\"/>")
+                    when {
+                        block.kind == ParagraphKind.BULLET || block.kind == ParagraphKind.NUMBERED -> {
+                            val listLeft = 540 + baseIndentTwips
+                            bodyXml.append("<w:ind w:left=\"$listLeft\" w:hanging=\"280\"/>")
+                        }
+                        block.kind == ParagraphKind.QUOTE -> {
+                            val quoteLeft = 420 + baseIndentTwips
+                            bodyXml.append("<w:pBdr><w:left w:val=\"single\" w:sz=\"18\" w:space=\"10\" w:color=\"0066CC\"/></w:pBdr>")
+                            bodyXml.append("<w:ind w:left=\"$quoteLeft\"/>")
+                        }
+                        block.kind == ParagraphKind.CODE -> {
+                            bodyXml.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F1F5F9\"/>")
+                            if (baseIndentTwips > 0) bodyXml.append("<w:ind w:left=\"$baseIndentTwips\"/>")
+                        }
+                        baseIndentTwips > 0 -> {
+                            bodyXml.append("<w:ind w:left=\"$baseIndentTwips\"/>")
+                        }
+                    }
                     bodyXml.append("<w:jc w:val=\"$jc\"/>")
                     bodyXml.append("</w:pPr>")
                     if (prefix.isNotEmpty()) {
@@ -550,26 +692,42 @@ object WriterCodec {
                 }
                 is WriterBlock.Table -> {
                     numberedCounter = 1
-                    bodyXml.append("<w:tbl><w:tblPr><w:tblBorders>")
-                    bodyXml.append("<w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"B8C0CC\"/>")
-                    bodyXml.append("<w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"B8C0CC\"/>")
-                    bodyXml.append("<w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"B8C0CC\"/>")
-                    bodyXml.append("<w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"B8C0CC\"/>")
-                    bodyXml.append("<w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"D5DBE3\"/>")
-                    bodyXml.append("<w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"D5DBE3\"/>")
-                    bodyXml.append("</w:tblBorders></w:tblPr>")
+                    val colCount = block.rows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
+                    val colWidthTwips = (printableWidthTwips / colCount).coerceAtLeast(600)
+                    bodyXml.append("<w:tbl><w:tblPr>")
+                    bodyXml.append("<w:tblW w:w=\"$printableWidthTwips\" w:type=\"dxa\"/>")
+                    bodyXml.append("<w:tblBorders>")
+                    bodyXml.append("<w:top w:val=\"single\" w:sz=\"6\" w:space=\"0\" w:color=\"94A3B8\"/>")
+                    bodyXml.append("<w:left w:val=\"single\" w:sz=\"6\" w:space=\"0\" w:color=\"94A3B8\"/>")
+                    bodyXml.append("<w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"0\" w:color=\"94A3B8\"/>")
+                    bodyXml.append("<w:right w:val=\"single\" w:sz=\"6\" w:space=\"0\" w:color=\"94A3B8\"/>")
+                    bodyXml.append("<w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>")
+                    bodyXml.append("<w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>")
+                    bodyXml.append("</w:tblBorders>")
+                    bodyXml.append("<w:tblCellMar><w:top w:w=\"80\" w:type=\"dxa\"/><w:left w:w=\"120\" w:type=\"dxa\"/><w:bottom w:w=\"80\" w:type=\"dxa\"/><w:right w:w=\"120\" w:type=\"dxa\"/></w:tblCellMar>")
+                    bodyXml.append("</w:tblPr><w:tblGrid>")
+                    repeat(colCount) { bodyXml.append("<w:gridCol w:w=\"$colWidthTwips\"/>") }
+                    bodyXml.append("</w:tblGrid>")
                     block.rows.forEachIndexed { rowIdx, row ->
+                        val isHeader = rowIdx == 0 && block.hasHeaderRow
                         bodyXml.append("<w:tr>")
-                        row.forEach { cell ->
-                            bodyXml.append("<w:tc><w:p><w:r>")
-                            if (rowIdx == 0 && block.hasHeaderRow) {
-                                bodyXml.append("<w:rPr><w:b/></w:rPr>")
+                        if (isHeader) bodyXml.append("<w:trPr><w:tblHeader/></w:trPr>")
+                        for (c in 0 until colCount) {
+                            val cell = row.getOrElse(c) { "" }
+                            bodyXml.append("<w:tc><w:tcPr><w:tcW w:w=\"$colWidthTwips\" w:type=\"dxa\"/>")
+                            if (isHeader) {
+                                bodyXml.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"E2E8F0\"/>")
+                            }
+                            bodyXml.append("</w:tcPr><w:p><w:pPr><w:spacing w:before=\"20\" w:after=\"20\"/></w:pPr><w:r>")
+                            if (isHeader) {
+                                bodyXml.append("<w:rPr><w:b/><w:color w:val=\"0F172A\"/></w:rPr>")
                             }
                             bodyXml.append("<w:t xml:space=\"preserve\">${escapeXml(cell)}</w:t></w:r></w:p></w:tc>")
                         }
                         bodyXml.append("</w:tr>")
                     }
                     bodyXml.append("</w:tbl>")
+                    bodyXml.append("<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"80\"/></w:pPr></w:p>")
                 }
                 is WriterBlock.HorizontalRule -> {
                     numberedCounter = 1
@@ -581,16 +739,16 @@ object WriterCodec {
                     if (imgFile.exists() && imgFile.length() > 0L) {
                         val imgBytes = runCatching { imgFile.readBytes() }.getOrNull()
                         if (imgBytes != null && imgBytes.isNotEmpty()) {
-                            val idx = nextImageIndex++
+                            val idx = mediaEntries.size + 1
                             val ext = imgFile.extension.lowercase().takeIf { it in listOf("png", "jpg", "jpeg") } ?: "png"
-                            val rId = "rId${idx + 1}"
+                            val rId = "rId${nextRelId++}"
                             val targetPath = "media/image$idx.$ext"
                             mediaEntries.add(EmbeddedMediaEntry(rId, "word/$targetPath", targetPath, imgBytes))
 
                             val wPx = if (block.widthPx > 0) block.widthPx else 800
                             val hPx = if (block.heightPx > 0) block.heightPx else 480
-                            val cx = (wPx.toLong() * 9525L).coerceIn(1_400_000L, 5_400_000L)
-                            val cy = ((cx * hPx.toLong()) / wPx.toLong().coerceAtLeast(1L)).coerceIn(600_000L, 6_600_000L)
+                            val cx = (wPx.toLong() * 9525L).coerceIn(900_000L, maxImgCxEmu)
+                            val cy = ((cx * hPx.toLong()) / wPx.toLong().coerceAtLeast(1L)).coerceIn(450_000L, 6_600_000L)
 
                             bodyXml.append(
                                 """<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:drawing>""" +
@@ -616,11 +774,17 @@ object WriterCodec {
             }
         }
 
-    val pgW = document.pageSize.widthTwips(document.orientation)
-    val pgH = document.pageSize.heightTwips(document.orientation)
-    val orientAttr = if (document.orientation == PageOrientation.LANDSCAPE) " w:orient=\"landscape\"" else ""
-    val marginTwips = (WriterPaginator.marginPtFromDp(document.pageMarginDp) * 20).toInt().coerceIn(400, 2880)
-    val documentXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        val hasHeader = document.headerText.isNotBlank()
+        val hasFooter = document.footerText.isNotBlank() || document.showPageNumbers
+        val headerRelId = if (hasHeader) "rId${nextRelId++}" else null
+        val footerRelId = if (hasFooter) "rId${nextRelId++}" else null
+
+        val sectHeaderFooterXml = buildString {
+            if (headerRelId != null) append("""<w:headerReference w:type="default" r:id="$headerRelId"/>""")
+            if (footerRelId != null) append("""<w:footerReference w:type="default" r:id="$footerRelId"/>""")
+        }
+
+        val documentXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
   xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
   xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
@@ -628,9 +792,18 @@ object WriterCodec {
   xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
   <w:body>
     $bodyXml
-    <w:sectPr><w:pgSz w:w="$pgW" w:h="$pgH"$orientAttr/><w:pgMar w:top="$marginTwips" w:right="$marginTwips" w:bottom="$marginTwips" w:left="$marginTwips"/></w:sectPr>
+    <w:sectPr>$sectHeaderFooterXml<w:pgSz w:w="$pgW" w:h="$pgH"$orientAttr/><w:pgMar w:top="$marginTwips" w:right="$marginTwips" w:bottom="$marginTwips" w:left="$marginTwips" w:header="450" w:footer="450"/></w:sectPr>
   </w:body>
 </w:document>"""
+
+        val extraContentTypeOverrides = buildString {
+            if (hasHeader) {
+                append("""<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>""")
+            }
+            if (hasFooter) {
+                append("""<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>""")
+            }
+        }
 
         val contentTypes = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -641,6 +814,7 @@ object WriterCodec {
   <Default Extension="jpeg" ContentType="image/jpeg"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+  $extraContentTypeOverrides
 </Types>"""
 
         val rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -648,8 +822,19 @@ object WriterCodec {
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
 </Relationships>"""
 
-        val extraImageRels = mediaEntries.joinToString("\n  ") { m ->
-            """<Relationship Id="${m.rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${m.targetPath}"/>"""
+        val extraImageRels = buildString {
+            mediaEntries.forEach { m ->
+                append("""<Relationship Id="${m.rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${m.targetPath}"/>""")
+                append('\n')
+            }
+            if (headerRelId != null) {
+                append("""<Relationship Id="$headerRelId" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>""")
+                append('\n')
+            }
+            if (footerRelId != null) {
+                append("""<Relationship Id="$footerRelId" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>""")
+                append('\n')
+            }
         }
 
         val docRels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -660,9 +845,18 @@ object WriterCodec {
 
         val stylesXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="Heading 1"/><w:rPr><w:b/><w:sz w:val="48"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="Heading 2"/><w:rPr><w:b/><w:sz w:val="38"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="Heading 3"/><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style>
+  <w:docDefaults>
+    <w:rPrDefault><w:rPr><w:rFonts w:ascii="Roboto" w:hAnsi="Roboto" w:cs="Roboto"/><w:color w:val="171C24"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:rPrDefault>
+    <w:pPrDefault><w:pPr><w:spacing w:after="100" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault>
+  </w:docDefaults>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="Heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="100"/></w:pPr><w:rPr><w:b/><w:sz w:val="44"/><w:szCs w:val="44"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="Heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="200" w:after="80"/></w:pPr><w:rPr><w:b/><w:sz w:val="36"/><w:szCs w:val="36"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="Heading 3"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="160" w:after="60"/></w:pPr><w:rPr><w:b/><w:sz w:val="30"/><w:szCs w:val="30"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="420"/></w:pPr><w:rPr><w:i/><w:color w:val="475569"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Code"><w:name w:val="Code"/><w:basedOn w:val="Normal"/><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="ListBullet"><w:name w:val="List Bullet"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="540" w:hanging="280"/></w:pPr></w:style>
+  <w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="540" w:hanging="280"/></w:pPr></w:style>
 </w:styles>"""
 
         ZipOutputStream(output).use { zos ->
@@ -671,6 +865,19 @@ object WriterCodec {
             putZipEntry(zos, "word/_rels/document.xml.rels", docRels)
             putZipEntry(zos, "word/styles.xml", stylesXml)
             putZipEntry(zos, "word/document.xml", documentXml)
+            if (hasHeader) {
+                val hdrXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:color w:val="64748B"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">${escapeXml(document.headerText)}</w:t></w:r></w:p></w:hdr>"""
+                putZipEntry(zos, "word/header1.xml", hdrXml)
+            }
+            if (hasFooter) {
+                val pageFld = if (document.showPageNumbers) {
+                    """<w:r><w:rPr><w:color w:val="64748B"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">${if (document.footerText.isNotBlank()) " • Página " else "Página "}</w:t></w:r><w:fldSimple w:instr=" PAGE "/>"""
+                } else ""
+                val ftrXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:color w:val="64748B"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">${escapeXml(document.footerText)}</w:t></w:r>$pageFld</w:p></w:ftr>"""
+                putZipEntry(zos, "word/footer1.xml", ftrXml)
+            }
             mediaEntries.forEach { m ->
                 zos.putNextEntry(ZipEntry(m.zipPath))
                 zos.write(m.bytes)

@@ -12,15 +12,20 @@ import android.provider.OpenableColumns
 import com.example.engine.CalcCodec
 import com.example.engine.ImpressCodec
 import com.example.engine.OfficeFormatSniffer
+import com.example.engine.PdfAddedImageItem
+import com.example.engine.PdfAddedTextItem
 import com.example.engine.PdfComparisonReport
 import com.example.engine.PdfCompressionLevel
 import com.example.engine.PdfCompressionStats
+import com.example.engine.PdfDocumentMetadata
+import com.example.engine.PdfEditEngine
 import com.example.engine.PdfExporter
 import com.example.engine.PdfImageExportFormat
 import com.example.engine.PdfInkAnnotation
 import com.example.engine.PdfPageSpec
 import com.example.engine.PdfSignaturePlacement
 import com.example.engine.PdfSplitMode
+import com.example.engine.PdfTextModification
 import com.example.engine.PdfTextStampAnnotation
 import com.example.engine.PdfToolboxEngine
 import com.example.engine.PdfWatermarkOptions
@@ -37,6 +42,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.UUID
 
 class DocumentRepository(
@@ -205,6 +211,24 @@ class DocumentRepository(
             }
 
             val title = originalName.substringBeforeLast('.').ifBlank { "Documento importado" }
+            val tempSize = tempFile.length()
+            val tempHash = computeFileSha256(tempFile)
+            val existingDuplicate = dao.getNonTrashed()
+                .filter {
+                    it.formatExtension.equals(format.extension, ignoreCase = true) &&
+                        it.sizeBytes == tempSize &&
+                        File(it.filePath).exists()
+                }
+                .maxByOrNull { maxOf(it.lastModified, it.lastOpenedAt) }
+                ?.takeIf { candidate -> computeFileSha256(File(candidate.filePath)) == tempHash }
+
+            if (existingDuplicate != null) {
+                runCatching { tempFile.delete() }
+                val now = System.currentTimeMillis()
+                dao.setLastOpenedAt(existingDuplicate.id, now)
+                return@withContext existingDuplicate.copy(lastOpenedAt = now)
+            }
+
             val fileName = "${sanitizeFileName(title)}_${id.take(6)}.${format.extension}"
             val destFile = File(docsDir, fileName)
             if (destFile.exists()) destFile.delete()
@@ -225,6 +249,7 @@ class DocumentRepository(
                 }.getOrDefault("")
             }
 
+            val now = System.currentTimeMillis()
             val entity = DocumentEntity(
                 id = id,
                 title = title,
@@ -233,13 +258,31 @@ class DocumentRepository(
                 formatExtension = format.extension,
                 moduleName = format.module.name,
                 sizeBytes = destFile.length(),
-                lastModified = System.currentTimeMillis(),
+                lastModified = now,
+                lastOpenedAt = now,
                 isFavorite = false,
                 previewSnippet = snippet
             )
             dao.upsert(entity)
             entity
         }
+
+    suspend fun markDocumentOpened(id: String) = withContext(Dispatchers.IO) {
+        dao.setLastOpenedAt(id, System.currentTimeMillis())
+    }
+
+    private fun computeFileSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(8192)
+        file.inputStream().use { input ->
+            var read = input.read(buf)
+            while (read > 0) {
+                digest.update(buf, 0, read)
+                read = input.read(buf)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
 
     private fun probePdfSnippet(pdfFile: File): String {
         return try {
@@ -763,6 +806,50 @@ class DocumentRepository(
                 inkStrokes = combinedInk,
                 textStamps = textStamps,
                 watermark = watermark,
+                outputFile = destFile
+            ).getOrThrow()
+            upsertNewPdfEntity(id, safeTitle, destFile)
+        }
+    }
+
+    suspend fun editPdfDocument(
+        source: DocumentEntity,
+        modifications: List<PdfTextModification>,
+        addedTexts: List<PdfAddedTextItem>,
+        addedImages: List<PdfAddedImageItem>,
+        metadataUpdate: PdfDocumentMetadata?,
+        overwriteExisting: Boolean,
+        newTitle: String? = null
+    ): DocumentEntity = withContext(Dispatchers.IO) {
+        if (overwriteExisting) {
+            val targetFile = File(source.filePath)
+            PdfEditEngine.applyPdfEdits(
+                context = context,
+                sourceFile = targetFile,
+                modifications = modifications,
+                addedTexts = addedTexts,
+                addedImages = addedImages,
+                metadataUpdate = metadataUpdate,
+                outputFile = targetFile
+            ).getOrThrow()
+            val now = System.currentTimeMillis()
+            val updated = source.copy(
+                sizeBytes = targetFile.length(),
+                lastModified = now,
+                lastOpenedAt = now,
+                previewSnippet = probePdfSnippet(targetFile)
+            )
+            dao.upsert(updated)
+            updated
+        } else {
+            val (id, safeTitle, destFile) = allocatePdfTarget(newTitle.orEmpty(), "${source.title} (editado)")
+            PdfEditEngine.applyPdfEdits(
+                context = context,
+                sourceFile = File(source.filePath),
+                modifications = modifications,
+                addedTexts = addedTexts,
+                addedImages = addedImages,
+                metadataUpdate = metadataUpdate,
                 outputFile = destFile
             ).getOrThrow()
             upsertNewPdfEntity(id, safeTitle, destFile)

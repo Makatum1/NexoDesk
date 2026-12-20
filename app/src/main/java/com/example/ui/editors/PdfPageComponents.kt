@@ -1,6 +1,7 @@
 package com.example.ui.editors
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Matrix
@@ -10,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -52,15 +55,25 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.engine.PdfAddedImageItem
+import com.example.engine.PdfAddedTextItem
+import com.example.engine.PdfEditEngine
+import com.example.engine.PdfEditFontFamily
+import com.example.engine.PdfEditableTextBlock
 import com.example.engine.PdfInkAnnotation
+import com.example.engine.PdfNormalizedRect
 import com.example.engine.PdfSearchMatch
 import com.example.engine.PdfSignaturePlacement
+import com.example.engine.PdfTextModification
 import com.example.engine.PdfTextStampAnnotation
 import com.example.ui.theme.PdfRed
 import kotlinx.coroutines.Dispatchers
@@ -79,7 +92,16 @@ internal enum class PdfAnnotationTool {
     PEN,
     HIGHLIGHTER,
     TEXT_STAMP_PLACE,
-    SIGNATURE_PLACE
+    SIGNATURE_PLACE,
+    EDIT_ADD_TEXT,
+    EDIT_MODIFY_TEXT,
+    EDIT_ADD_IMAGE
+}
+
+private fun pdfEditFontToCompose(family: PdfEditFontFamily): FontFamily = when (family) {
+    PdfEditFontFamily.SERIF -> FontFamily.Serif
+    PdfEditFontFamily.MONO -> FontFamily.Monospace
+    PdfEditFontFamily.SANS -> FontFamily.SansSerif
 }
 
 internal val PDF_NIGHT_INVERT_COLOR_MATRIX = ColorMatrix(
@@ -134,9 +156,18 @@ internal fun PdfRenderedPageCard(
     pageInkStrokes: List<PdfInkAnnotation>,
     pageTextStamps: List<PdfTextStampAnnotation>,
     pageSignatures: List<PdfSignaturePlacement>,
+    pageDetectedTextBlocks: List<PdfEditableTextBlock> = emptyList(),
+    pageTextModifications: List<PdfTextModification> = emptyList(),
+    pageAddedTexts: List<PdfAddedTextItem> = emptyList(),
+    pageAddedImages: List<PdfAddedImageItem> = emptyList(),
     onAddInkStroke: (PdfInkAnnotation) -> Unit,
     onTapPlaceStamp: (fx: Float, fy: Float) -> Unit,
-    onTapPlaceSignature: (fx: Float, fy: Float) -> Unit
+    onTapPlaceSignature: (fx: Float, fy: Float) -> Unit,
+    onTapAddEditText: (fx: Float, fy: Float) -> Unit = { _, _ -> },
+    onTapPlaceEditImage: (fx: Float, fy: Float) -> Unit = { _, _ -> },
+    onTapDetectedTextBlock: (block: PdfEditableTextBlock, sampledBgColor: Int) -> Unit = { _, _ -> },
+    onTapExistingModification: (mod: PdfTextModification) -> Unit = {},
+    onTapAddedEditText: (item: PdfAddedTextItem) -> Unit = {}
 ) {
     val pageBitmapState = produceState<Bitmap?>(initialValue = null, renderer, pageIndex) {
         value = withContext(Dispatchers.IO) {
@@ -287,6 +318,77 @@ internal fun PdfRenderedPageCard(
                                     }
                                 }
 
+                                PdfAnnotationTool.EDIT_ADD_TEXT -> {
+                                    Modifier.pointerInput(activeTool, pageBoxSize, normRotation) {
+                                        detectTapGestures { offset ->
+                                            if (pageBoxSize.width > 0 && pageBoxSize.height > 0) {
+                                                val fxScreen = (offset.x / pageBoxSize.width).coerceIn(0.03f, 0.90f)
+                                                val fyScreen = (offset.y / pageBoxSize.height).coerceIn(0.03f, 0.94f)
+                                                val canonical = PdfNormalizedRect(fxScreen, fyScreen, fxScreen, fyScreen)
+                                                    .rotatedClockwise((360 - normRotation) % 360)
+                                                onTapAddEditText(canonical.left, canonical.top)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                PdfAnnotationTool.EDIT_ADD_IMAGE -> {
+                                    Modifier.pointerInput(activeTool, pageBoxSize, normRotation) {
+                                        detectTapGestures { offset ->
+                                            if (pageBoxSize.width > 0 && pageBoxSize.height > 0) {
+                                                val fxScreen = (offset.x / pageBoxSize.width).coerceIn(0.03f, 0.85f)
+                                                val fyScreen = (offset.y / pageBoxSize.height).coerceIn(0.03f, 0.85f)
+                                                val canonical = PdfNormalizedRect(fxScreen, fyScreen, fxScreen, fyScreen)
+                                                    .rotatedClockwise((360 - normRotation) % 360)
+                                                onTapPlaceEditImage(canonical.left, canonical.top)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                PdfAnnotationTool.EDIT_MODIFY_TEXT -> {
+                                    Modifier.pointerInput(
+                                        activeTool,
+                                        pageBoxSize,
+                                        normRotation,
+                                        pageDetectedTextBlocks,
+                                        pageTextModifications
+                                    ) {
+                                        detectTapGestures { offset ->
+                                            if (pageBoxSize.width <= 0 || pageBoxSize.height <= 0) return@detectTapGestures
+                                            val fxScreen = (offset.x / pageBoxSize.width).coerceIn(0f, 1f)
+                                            val fyScreen = (offset.y / pageBoxSize.height).coerceIn(0f, 1f)
+                                            val hitExistingMod = pageTextModifications.firstOrNull { mod ->
+                                                val b = mod.originalBlock
+                                                val r = PdfNormalizedRect(b.leftNorm, b.topNorm, b.rightNorm, b.bottomNorm)
+                                                    .rotatedClockwise(normRotation)
+                                                fxScreen in (r.left - 0.015f)..(r.right + 0.015f) &&
+                                                    fyScreen in (r.top - 0.015f)..(r.bottom + 0.015f)
+                                            }
+                                            if (hitExistingMod != null) {
+                                                onTapExistingModification(hitExistingMod)
+                                                return@detectTapGestures
+                                            }
+                                            val hitBlock = pageDetectedTextBlocks.firstOrNull { block ->
+                                                val r = PdfNormalizedRect(block.leftNorm, block.topNorm, block.rightNorm, block.bottomNorm)
+                                                    .rotatedClockwise(normRotation)
+                                                fxScreen in (r.left - 0.018f)..(r.right + 0.018f) &&
+                                                    fyScreen in (r.top - 0.018f)..(r.bottom + 0.018f)
+                                            }
+                                            if (hitBlock != null) {
+                                                val sampled = PdfEditEngine.sampleBackgroundColorForRect(
+                                                    bitmap = baseBmp,
+                                                    leftNorm = hitBlock.leftNorm,
+                                                    topNorm = hitBlock.topNorm,
+                                                    rightNorm = hitBlock.rightNorm,
+                                                    bottomNorm = hitBlock.bottomNorm
+                                                )
+                                                onTapDetectedTextBlock(hitBlock, sampled)
+                                            }
+                                        }
+                                    }
+                                }
+
                                 PdfAnnotationTool.NONE -> Modifier
                             }
                         )
@@ -407,6 +509,137 @@ internal fun PdfRenderedPageCard(
 
                     if (pageBoxSize.width > 0 && pageBoxSize.height > 0) {
                         val density = LocalDensity.current
+                        val pageScaleToVisualPts = pageBoxSize.width / 595f
+
+                        // 1. Contornos de bloques editables detectados en modo Modificar texto
+                        if (activeTool == PdfAnnotationTool.EDIT_MODIFY_TEXT && pageDetectedTextBlocks.isNotEmpty()) {
+                            val editedIds = remember(pageTextModifications) {
+                                pageTextModifications.map { it.originalBlock.id }.toSet()
+                            }
+                            Canvas(modifier = Modifier.matchParentSize()) {
+                                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                                pageDetectedTextBlocks.forEach { block ->
+                                    if (block.id in editedIds) return@forEach
+                                    val r = PdfNormalizedRect(block.leftNorm, block.topNorm, block.rightNorm, block.bottomNorm)
+                                        .rotatedClockwise(normRotation)
+                                    val l = (r.left * size.width - 2f).coerceIn(0f, size.width)
+                                    val t = (r.top * size.height - 2f).coerceIn(0f, size.height)
+                                    val w = ((r.right - r.left) * size.width + 4f).coerceAtLeast(10f)
+                                    val h = ((r.bottom - r.top) * size.height + 4f).coerceAtLeast(8f)
+                                    drawRect(
+                                        color = Color(0xFF0284C7).copy(alpha = 0.06f),
+                                        topLeft = Offset(l, t),
+                                        size = Size(w, h)
+                                    )
+                                    drawRect(
+                                        color = Color(0xFF0284C7).copy(alpha = 0.55f),
+                                        topLeft = Offset(l, t),
+                                        size = Size(w, h),
+                                        style = Stroke(width = 1.dp.toPx(), pathEffect = dashEffect)
+                                    )
+                                }
+                            }
+                        }
+
+                        // 2. Previsualización de imágenes añadidas sobre la página
+                        pageAddedImages.forEach { imgItem ->
+                            val imgBmp = remember(imgItem.imageFile.absolutePath) {
+                                runCatching { BitmapFactory.decodeFile(imgItem.imageFile.absolutePath) }.getOrNull()
+                            }
+                            if (imgBmp != null) {
+                                val rotRect = PdfNormalizedRect(
+                                    imgItem.xFraction,
+                                    imgItem.yFraction,
+                                    imgItem.xFraction + imgItem.widthFraction,
+                                    imgItem.yFraction + imgItem.widthFraction / imgItem.aspectRatio.coerceAtLeast(0.25f)
+                                ).rotatedClockwise(normRotation)
+                                val xPx = (rotRect.left * pageBoxSize.width).roundToInt()
+                                val yPx = (rotRect.top * pageBoxSize.height).roundToInt()
+                                val wDp = with(density) { ((rotRect.right - rotRect.left) * pageBoxSize.width).toDp().coerceAtLeast(32.dp) }
+                                val hDp = with(density) { ((rotRect.bottom - rotRect.top) * pageBoxSize.height).toDp().coerceAtLeast(24.dp) }
+                                Image(
+                                    bitmap = imgBmp.asImageBitmap(),
+                                    contentDescription = "Imagen insertada",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .offset { IntOffset(xPx, yPx) }
+                                        .width(wDp)
+                                        .height(hDp)
+                                        .border(1.dp, Color(0xFF0284C7).copy(alpha = 0.6f), RoundedCornerShape(2.dp))
+                                )
+                            }
+                        }
+
+                        // 3. Previsualización en vivo de textos modificados / borrados
+                        pageTextModifications.forEach { mod ->
+                            val b = mod.originalBlock
+                            val r = PdfNormalizedRect(b.leftNorm, b.topNorm, b.rightNorm, b.bottomNorm)
+                                .rotatedClockwise(normRotation)
+                            val xPx = ((r.left * pageBoxSize.width) - 2f).roundToInt().coerceAtLeast(0)
+                            val yPx = ((r.top * pageBoxSize.height) - 2f).roundToInt().coerceAtLeast(0)
+                            val minW = with(density) { ((r.right - r.left) * pageBoxSize.width + 6f).toDp().coerceAtLeast(20.dp) }
+                            val minH = with(density) { ((r.bottom - r.top) * pageBoxSize.height + 4f).toDp().coerceAtLeast(14.dp) }
+                            val isEditHighlight = activeTool == PdfAnnotationTool.EDIT_MODIFY_TEXT ||
+                                activeTool == PdfAnnotationTool.EDIT_ADD_TEXT
+                            Box(
+                                contentAlignment = Alignment.CenterStart,
+                                modifier = Modifier
+                                    .offset { IntOffset(xPx, yPx) }
+                                    .size(width = minW, height = minH)
+                                    .background(Color(mod.backgroundColorArgb))
+                                    .then(
+                                        if (isEditHighlight) {
+                                            Modifier.border(1.dp, PdfRed.copy(alpha = 0.65f), RoundedCornerShape(2.dp))
+                                        } else Modifier
+                                    )
+                            ) {
+                                if (mod.newText.isNotBlank()) {
+                                    Text(
+                                        text = mod.newText,
+                                        color = Color(mod.textColorArgb),
+                                        fontFamily = pdfEditFontToCompose(mod.fontFamily),
+                                        fontWeight = if (mod.isBold) FontWeight.Bold else FontWeight.Normal,
+                                        fontStyle = if (mod.isItalic) FontStyle.Italic else FontStyle.Normal,
+                                        fontSize = with(density) { (mod.fontSizePt * pageScaleToVisualPts * 0.92f).coerceIn(7f, 44f).toSp() },
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Visible
+                                    )
+                                }
+                            }
+                        }
+
+                        // 4. Previsualización en vivo de textos libres añadidos en Editar PDF
+                        pageAddedTexts.forEach { item ->
+                            val r = PdfNormalizedRect(item.xFraction, item.yFraction, item.xFraction, item.yFraction)
+                                .rotatedClockwise(normRotation)
+                            val xPx = (r.left * pageBoxSize.width).roundToInt()
+                            val yPx = (r.top * pageBoxSize.height).roundToInt()
+                            val canTapItem = activeTool == PdfAnnotationTool.EDIT_ADD_TEXT ||
+                                activeTool == PdfAnnotationTool.EDIT_MODIFY_TEXT
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(xPx, yPx) }
+                                    .then(
+                                        if (canTapItem) {
+                                            Modifier
+                                                .border(1.dp, Color(0xFF0284C7).copy(alpha = 0.7f), RoundedCornerShape(3.dp))
+                                                .clickable { onTapAddedEditText(item) }
+                                                .padding(horizontal = 3.dp, vertical = 1.dp)
+                                        } else Modifier
+                                    )
+                            ) {
+                                Text(
+                                    text = item.text,
+                                    color = Color(item.colorArgb),
+                                    fontFamily = pdfEditFontToCompose(item.fontFamily),
+                                    fontWeight = if (item.isBold) FontWeight.Bold else FontWeight.Normal,
+                                    fontStyle = if (item.isItalic) FontStyle.Italic else FontStyle.Normal,
+                                    fontSize = with(density) { (item.fontSizePt * pageScaleToVisualPts * 0.92f).coerceIn(7f, 44f).toSp() }
+                                )
+                            }
+                        }
+
+                        // 5. Textos/sellos de Anotar
                         pageTextStamps.forEach { stamp ->
                             val xPx = (stamp.xFraction * pageBoxSize.width).roundToInt()
                             val yPx = (stamp.yFraction * pageBoxSize.height).roundToInt()

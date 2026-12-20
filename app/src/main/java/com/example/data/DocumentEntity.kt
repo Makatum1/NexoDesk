@@ -30,7 +30,8 @@ data class DocumentEntity(
     val previewSnippet: String = "",
     val folderName: String = "",
     val isTrashed: Boolean = false,
-    val trashedAt: Long? = null
+    val trashedAt: Long? = null,
+    val lastOpenedAt: Long = 0L
 ) {
     val format: DocumentFormat
         get() = DocumentFormat.fromExtension(formatExtension)
@@ -68,6 +69,12 @@ interface DocumentDao {
     @Query("UPDATE documents SET isTrashed = 0, trashedAt = NULL WHERE id = :id")
     suspend fun restoreFromTrash(id: String)
 
+    @Query("SELECT * FROM documents WHERE isTrashed = 0")
+    suspend fun getNonTrashed(): List<DocumentEntity>
+
+    @Query("UPDATE documents SET lastOpenedAt = :openedAt WHERE id = :id")
+    suspend fun setLastOpenedAt(id: String, openedAt: Long)
+
     @Query("SELECT * FROM documents WHERE isTrashed = 1")
     suspend fun getTrashed(): List<DocumentEntity>
 
@@ -75,7 +82,7 @@ interface DocumentDao {
     suspend fun deleteById(id: String)
 }
 
-@Database(entities = [DocumentEntity::class], version = 2, exportSchema = false)
+@Database(entities = [DocumentEntity::class], version = 3, exportSchema = false)
 abstract class NexoDeskDatabase : RoomDatabase() {
     abstract fun documentDao(): DocumentDao
 
@@ -91,6 +98,12 @@ abstract class NexoDeskDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE documents ADD COLUMN lastOpenedAt INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): NexoDeskDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -98,7 +111,7 @@ abstract class NexoDeskDatabase : RoomDatabase() {
                     NexoDeskDatabase::class.java,
                     "nexodesk_documents.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

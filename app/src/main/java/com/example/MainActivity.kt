@@ -229,6 +229,7 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onOpenPdfTools = viewModel::navigateToPdfTools,
                     onOpenPdfOrganizer = viewModel::navigateToPdfOrganizer,
                     onOpenPdfAnnotate = viewModel::openPdfInAnnotateMode,
+                    onOpenPdfEdit = viewModel::openPdfInEditMode,
                     onOpenTemplates = viewModel::navigateToTemplates,
                     onOpenSettings = viewModel::navigateToSettings,
                     onToggleFavorite = viewModel::toggleFavorite,
@@ -311,6 +312,7 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onOpenPdfViewer = { doc, annotate ->
                         if (annotate) viewModel.openPdfInAnnotateMode(doc) else viewModel.openDocument(doc)
                     },
+                    onOpenPdfEdit = viewModel::openPdfInEditMode,
                     onOpenPdfOrganizer = viewModel::navigateToPdfOrganizer,
                     onOpenScanner = viewModel::navigateToScanner,
                     onMergePdfs = { sources, title ->
@@ -581,6 +583,7 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     availablePdfs = allPdfDocs,
                     savedSignatures = browserState.settings.savedSignatures,
                     startInAnnotateMode = screen.startInAnnotateMode,
+                    startInEditMode = screen.startInEditMode,
                     isDarkTheme = isDark,
                     zoomPercent = editorZoomPercent,
                     onZoomChange = viewModel::setEditorZoomPercent,
@@ -634,6 +637,17 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                             textStamps = stamps,
                             signatures = sigs,
                             watermark = watermark,
+                            overwriteExisting = overwrite,
+                            newTitle = newTitle
+                        )
+                    },
+                    onSavePdfEdits = { modifications, addedTexts, addedImages, metadataUpdate, overwrite, newTitle ->
+                        viewModel.editPdfDocument(
+                            source = screen.entity,
+                            modifications = modifications,
+                            addedTexts = addedTexts,
+                            addedImages = addedImages,
+                            metadataUpdate = metadataUpdate,
                             overwriteExisting = overwrite,
                             newTitle = newTitle
                         )

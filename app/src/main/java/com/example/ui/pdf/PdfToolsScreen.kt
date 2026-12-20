@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.DynamicForm
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
@@ -91,6 +92,7 @@ private enum class PendingPdfTool {
     SPLIT,
     ORGANIZE,
     ANNOTATE,
+    EDIT_PDF,
     ACRO_FORM,
     PDF_TO_DOCX,
     PDF_TO_IMAGES,
@@ -113,6 +115,7 @@ fun PdfToolsScreen(
     onBack: () -> Unit,
     onImportPdfFromDevice: (onImported: (DocumentEntity) -> Unit) -> Unit,
     onOpenPdfViewer: (DocumentEntity, Boolean) -> Unit,
+    onOpenPdfEdit: (DocumentEntity) -> Unit = { onOpenPdfViewer(it, true) },
     onOpenPdfOrganizer: (DocumentEntity) -> Unit,
     onOpenScanner: () -> Unit,
     onMergePdfs: (sources: List<DocumentEntity>, outputTitle: String) -> Unit,
@@ -175,6 +178,7 @@ fun PdfToolsScreen(
             PendingPdfTool.SPLIT -> splitTarget = target
             PendingPdfTool.ORGANIZE -> onOpenPdfOrganizer(target)
             PendingPdfTool.ANNOTATE -> onOpenPdfViewer(target, true)
+            PendingPdfTool.EDIT_PDF -> onOpenPdfEdit(target)
             PendingPdfTool.ACRO_FORM -> acroFormTarget = target
             PendingPdfTool.PDF_TO_DOCX -> onConvertPdfToDocx(target)
             PendingPdfTool.PDF_TO_IMAGES -> exportImagesTarget = target
@@ -365,6 +369,16 @@ fun PdfToolsScreen(
                     accent = PdfRed,
                     testTag = "tool_annotate_pdf",
                     onClick = { launchToolForPdf(PendingPdfTool.ANNOTATE) }
+                )
+            }
+            item {
+                PdfToolActionCard(
+                    title = "Editar PDF (texto e información)",
+                    subtitle = "Añade o modifica texto Unicode, inserta imágenes y edita propiedades del PDF.",
+                    icon = Icons.Filled.EditNote,
+                    accent = PdfRed,
+                    testTag = "tool_edit_pdf",
+                    onClick = { launchToolForPdf(PendingPdfTool.EDIT_PDF) }
                 )
             }
             item {
