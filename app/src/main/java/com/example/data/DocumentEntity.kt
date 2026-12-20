@@ -31,7 +31,8 @@ data class DocumentEntity(
     val folderName: String = "",
     val isTrashed: Boolean = false,
     val trashedAt: Long? = null,
-    val lastOpenedAt: Long = 0L
+    val lastOpenedAt: Long = 0L,
+    val hiddenFromPreview: Boolean = false
 ) {
     val format: DocumentFormat
         get() = DocumentFormat.fromExtension(formatExtension)
@@ -72,8 +73,14 @@ interface DocumentDao {
     @Query("SELECT * FROM documents WHERE isTrashed = 0")
     suspend fun getNonTrashed(): List<DocumentEntity>
 
-    @Query("UPDATE documents SET lastOpenedAt = :openedAt WHERE id = :id")
+    @Query("UPDATE documents SET lastOpenedAt = :openedAt, hiddenFromPreview = 0 WHERE id = :id")
     suspend fun setLastOpenedAt(id: String, openedAt: Long)
+
+    @Query("UPDATE documents SET hiddenFromPreview = 1 WHERE id = :id")
+    suspend fun hideFromPreview(id: String)
+
+    @Query("UPDATE documents SET hiddenFromPreview = 1 WHERE isTrashed = 0 AND LOWER(TRIM(title)) = LOWER(TRIM(:title)) AND LOWER(formatExtension) = LOWER(:ext)")
+    suspend fun hideGroupFromPreview(title: String, ext: String)
 
     @Query("SELECT * FROM documents WHERE isTrashed = 1")
     suspend fun getTrashed(): List<DocumentEntity>
@@ -82,7 +89,7 @@ interface DocumentDao {
     suspend fun deleteById(id: String)
 }
 
-@Database(entities = [DocumentEntity::class], version = 3, exportSchema = false)
+@Database(entities = [DocumentEntity::class], version = 4, exportSchema = false)
 abstract class NexoDeskDatabase : RoomDatabase() {
     abstract fun documentDao(): DocumentDao
 
@@ -104,6 +111,12 @@ abstract class NexoDeskDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE documents ADD COLUMN hiddenFromPreview INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): NexoDeskDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -111,7 +124,7 @@ abstract class NexoDeskDatabase : RoomDatabase() {
                     NexoDeskDatabase::class.java,
                     "nexodesk_documents.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

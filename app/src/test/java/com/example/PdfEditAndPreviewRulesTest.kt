@@ -2,8 +2,11 @@ package com.example
 
 import android.content.Context
 import android.graphics.Color
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.DocumentEntity
+import com.example.data.DocumentRepository
+import com.example.data.NexoDeskDatabase
 import com.example.engine.PdfAddedTextItem
 import com.example.engine.PdfConversionResult
 import com.example.engine.PdfDocumentMetadata
@@ -342,6 +345,107 @@ class PdfEditAndPreviewRulesTest {
         assertEquals(10, recent.size)
         assertEquals("other-1", recent.first().id)
         assertEquals(1, recent.count { it.title == "Factura Proveedor" && it.formatExtension == "pdf" })
+    }
+
+    @Test
+    fun `removeFromPreview hides document only from vista previa without trashing or touching destination file`() = runTest {
+        val db = Room.inMemoryDatabaseBuilder(context, NexoDeskDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = db.documentDao()
+            val repo = DocumentRepository(context, dao)
+            val diskFile = tempFolder.newFile("contrato_externo.pdf").apply {
+                writeText("contenido original intacto")
+            }
+            val entityNewest = DocumentEntity(
+                id = "doc-new",
+                title = "Contrato Externo",
+                fileName = diskFile.name,
+                filePath = diskFile.absolutePath,
+                formatExtension = "pdf",
+                moduleName = "WRITER",
+                sizeBytes = diskFile.length(),
+                lastModified = 10_000L,
+                lastOpenedAt = 12_000L
+            )
+            val entityOldDup = entityNewest.copy(
+                id = "doc-old-dup",
+                lastModified = 5_000L,
+                lastOpenedAt = 0L
+            )
+            val otherDoc = sampleDoc(
+                id = "other-keep",
+                title = "Nota Suelta",
+                ext = "txt",
+                lastModified = 8_000L,
+                lastOpenedAt = 0L
+            )
+            dao.upsert(entityNewest)
+            dao.upsert(entityOldDup)
+            dao.upsert(otherDoc)
+
+            repo.removeFromPreview(entityNewest)
+
+            // El archivo físico en disco no se ha borrado ni alterado
+            assertTrue(diskFile.exists())
+            assertEquals("contenido original intacto", diskFile.readText())
+
+            // No está en la papelera, solo marcado como oculto de Vista Previa
+            val stored = dao.getById("doc-new")!!
+            assertFalse(stored.isTrashed)
+            assertTrue(stored.hiddenFromPreview)
+
+            val allDocs = dao.getNonTrashed()
+            assertEquals(3, allDocs.size)
+
+            // Desaparece de Vista Previa (ni la copia principal ni la duplicada reaparecen)
+            val previewDocs = DocumentBrowserListRules.computeVisibleDocuments(
+                allDocs = allDocs,
+                query = "",
+                filter = DocumentFilter.ALL,
+                folder = null,
+                sort = DocumentSortOrder.MODIFIED_DESC,
+                isGridView = true
+            )
+            assertFalse(previewDocs.any { it.title == "Contrato Externo" })
+            assertTrue(previewDocs.any { it.id == "other-keep" })
+
+            // Sigue apareciendo en Listado y filtro PDF sin moverse a papelera
+            val listDocs = DocumentBrowserListRules.computeVisibleDocuments(
+                allDocs = allDocs,
+                query = "",
+                filter = DocumentFilter.ALL,
+                folder = null,
+                sort = DocumentSortOrder.MODIFIED_DESC,
+                isGridView = false
+            )
+            assertTrue(listDocs.any { it.id == "doc-new" })
+
+            val pdfFilterGridDocs = DocumentBrowserListRules.computeVisibleDocuments(
+                allDocs = allDocs,
+                query = "",
+                filter = DocumentFilter.PDF,
+                folder = null,
+                sort = DocumentSortOrder.MODIFIED_DESC,
+                isGridView = true
+            )
+            assertTrue(pdfFilterGridDocs.any { it.id == "doc-new" })
+
+            // Si el usuario vuelve a abrirlo explícitamente más adelante, reaparece en Vista Previa primero
+            repo.markDocumentOpened("doc-new")
+            val previewAfterReopen = DocumentBrowserListRules.computeVisibleDocuments(
+                allDocs = dao.getNonTrashed(),
+                query = "",
+                filter = DocumentFilter.ALL,
+                folder = null,
+                sort = DocumentSortOrder.MODIFIED_DESC,
+                isGridView = true
+            )
+            assertEquals("doc-new", previewAfterReopen.first().id)
+        } finally {
+            db.close()
+        }
     }
 
     private fun sampleDoc(

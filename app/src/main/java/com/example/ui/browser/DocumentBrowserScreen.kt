@@ -75,6 +75,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -119,8 +120,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -180,6 +183,7 @@ fun DocumentBrowserScreen(
     onExportDocument: (DocumentEntity, Boolean) -> Unit,
     onShareDocument: (DocumentEntity, Boolean) -> Unit,
     onDeleteDocument: (DocumentEntity) -> Unit,
+    onRemoveFromPreview: (DocumentEntity) -> Unit = {},
     onFolderSelect: (String?) -> Unit = {},
     onCreateFolder: (String) -> Unit = {},
     onDeleteFolder: (String) -> Unit = {},
@@ -812,6 +816,7 @@ fun DocumentBrowserScreen(
                             onOpenDeviceClick = onOpenFromDevice
                         )
                     } else if (uiState.settings.isGridView) {
+                        val isInVistaPrevia = uiState.filter == DocumentFilter.ALL && uiState.selectedFolder == null
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(3),
                             contentPadding = PaddingValues(
@@ -844,7 +849,12 @@ fun DocumentBrowserScreen(
                                     onMoveToFolder = { moveFolderTarget = doc },
                                     onRestoreFromTrash = { onRestoreFromTrash(doc) },
                                     onDetails = { detailsTarget = doc },
-                                    onDelete = { deleteTarget = doc }
+                                    onDelete = { deleteTarget = doc },
+                                    onRemoveFromPreview = if (isInVistaPrevia) {
+                                        { onRemoveFromPreview(doc) }
+                                    } else {
+                                        null
+                                    }
                                 )
                             }
                         }
@@ -1512,9 +1522,11 @@ private fun DocumentGridCard(
     onMoveToFolder: () -> Unit = {},
     onRestoreFromTrash: () -> Unit = {},
     onDetails: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onRemoveFromPreview: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var menuOpen by remember { mutableStateOf(false) }
     val isPdf = doc.format == DocumentFormat.PDF
     val thumbnailBitmap by produceState<Bitmap?>(
@@ -1535,7 +1547,10 @@ private fun DocumentGridCard(
             .clip(RoundedCornerShape(10.dp))
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = { menuOpen = true }
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    menuOpen = true
+                }
             )
             .padding(vertical = 2.dp)
             .testTag("doc_card_${doc.id}")
@@ -1619,7 +1634,8 @@ private fun DocumentGridCard(
                 onMoveToFolder = onMoveToFolder,
                 onRestoreFromTrash = onRestoreFromTrash,
                 onDetails = onDetails,
-                onDelete = onDelete
+                onDelete = onDelete,
+                onRemoveFromPreview = onRemoveFromPreview
             )
         }
     }
@@ -1748,7 +1764,8 @@ private fun DocumentOverflowMenu(
     onMoveToFolder: () -> Unit,
     onRestoreFromTrash: () -> Unit,
     onDetails: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onRemoveFromPreview: (() -> Unit)? = null
 ) {
     val isPdf = doc.format == DocumentFormat.PDF
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
@@ -1837,11 +1854,25 @@ private fun DocumentOverflowMenu(
             onClick = { onDismiss(); onDetails() }
         )
         HorizontalDivider()
-        DropdownMenuItem(
-            text = { Text("Mover a papelera", color = MaterialTheme.colorScheme.error) },
-            leadingIcon = { Icon(Icons.Filled.Delete, null, tint = MaterialTheme.colorScheme.error) },
-            onClick = { onDismiss(); onDelete() }
-        )
+        if (onRemoveFromPreview != null) {
+            DropdownMenuItem(
+                text = { Text("Quitar de vista previa") },
+                leadingIcon = {
+                    Icon(
+                        Icons.Filled.VisibilityOff,
+                        null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                onClick = { onDismiss(); onRemoveFromPreview() }
+            )
+        } else {
+            DropdownMenuItem(
+                text = { Text("Mover a papelera", color = MaterialTheme.colorScheme.error) },
+                leadingIcon = { Icon(Icons.Filled.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                onClick = { onDismiss(); onDelete() }
+            )
+        }
     }
 }
 

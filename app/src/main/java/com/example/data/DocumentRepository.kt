@@ -226,7 +226,7 @@ class DocumentRepository(
                 runCatching { tempFile.delete() }
                 val now = System.currentTimeMillis()
                 dao.setLastOpenedAt(existingDuplicate.id, now)
-                return@withContext existingDuplicate.copy(lastOpenedAt = now)
+                return@withContext existingDuplicate.copy(lastOpenedAt = now, hiddenFromPreview = false)
             }
 
             val fileName = "${sanitizeFileName(title)}_${id.take(6)}.${format.extension}"
@@ -397,6 +397,7 @@ class DocumentRepository(
                 moduleName = targetFormat.module.name,
                 sizeBytes = destFile.length(),
                 lastModified = System.currentTimeMillis(),
+                hiddenFromPreview = false,
                 previewSnippet = document.previewSnippet()
             )
             dao.upsert(updated)
@@ -639,10 +640,17 @@ class DocumentRepository(
             fileName = newFileName,
             filePath = dstFile.absolutePath,
             lastModified = System.currentTimeMillis(),
+            lastOpenedAt = System.currentTimeMillis(),
+            hiddenFromPreview = false,
             isFavorite = false
         )
         dao.upsert(copyEntity)
         copyEntity
+    }
+
+    suspend fun removeFromPreview(entity: DocumentEntity) = withContext(Dispatchers.IO) {
+        dao.hideFromPreview(entity.id)
+        dao.hideGroupFromPreview(entity.title, entity.formatExtension)
     }
 
     suspend fun moveToTrash(entity: DocumentEntity) = withContext(Dispatchers.IO) {

@@ -103,12 +103,17 @@ internal object DocumentBrowserListRules {
         sort: DocumentSortOrder,
         isGridView: Boolean
     ): List<DocumentEntity> {
+        val isPreviewScreen = filter == DocumentFilter.ALL &&
+            isGridView &&
+            folder == null
+
         val filtered = allDocs.filter { doc ->
             val matchesTrashAndFolder = if (filter == DocumentFilter.TRASH) {
                 doc.isTrashed
             } else {
                 !doc.isTrashed && (folder == null || doc.folderName.equals(folder, ignoreCase = true))
             }
+            val matchesPreview = !isPreviewScreen || !doc.hiddenFromPreview
             val matchesFilter = when (filter) {
                 DocumentFilter.ALL -> true
                 DocumentFilter.RECENT -> true
@@ -125,7 +130,7 @@ internal object DocumentBrowserListRules {
                 PdfSearchEngine.foldForTextMatch(doc.formatExtension).contains(foldedQuery) ||
                 PdfSearchEngine.foldForTextMatch(doc.previewSnippet).contains(foldedQuery) ||
                 PdfSearchEngine.foldForTextMatch(doc.folderName).contains(foldedQuery)
-            matchesTrashAndFolder && matchesFilter && matchesQuery
+            matchesTrashAndFolder && matchesPreview && matchesFilter && matchesQuery
         }
 
         val sorted = when (sort) {
@@ -135,10 +140,7 @@ internal object DocumentBrowserListRules {
             DocumentSortOrder.FORMAT -> filtered.sortedBy { it.formatExtension }
         }
 
-        val isVistaPrevia = filter == DocumentFilter.ALL &&
-            isGridView &&
-            folder == null &&
-            query.isBlank()
+        val isVistaPrevia = isPreviewScreen && query.isBlank()
 
         val shouldDeduplicate = isVistaPrevia ||
             filter == DocumentFilter.RECENT ||
@@ -1544,6 +1546,13 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.restoreFromTrash(entity)
             _snackbarMessage.value = "Restaurado: ${entity.title}"
+        }
+    }
+
+    fun removeFromPreview(entity: DocumentEntity) {
+        viewModelScope.launch {
+            repository.removeFromPreview(entity)
+            _snackbarMessage.value = "Quitado de vista previa (el archivo no se ha modificado): ${entity.title}"
         }
     }
 

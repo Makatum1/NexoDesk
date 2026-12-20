@@ -251,6 +251,7 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         }
                     },
                     onDeleteDocument = viewModel::deleteDocument,
+                    onRemoveFromPreview = viewModel::removeFromPreview,
                     onFolderSelect = viewModel::setSelectedFolder,
                     onCreateFolder = viewModel::createCustomFolder,
                     onDeleteFolder = viewModel::deleteCustomFolder,
