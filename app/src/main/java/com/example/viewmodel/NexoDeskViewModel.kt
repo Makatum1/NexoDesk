@@ -12,6 +12,16 @@ import com.example.data.NexoDeskDatabase
 import com.example.data.SavedSignature
 import com.example.data.UserPreferencesRepository
 import com.example.data.UserSettings
+import com.example.data.notes.NotesRepository
+import com.example.model.notes.Note
+import com.example.model.notes.NoteColor
+import com.example.model.notes.NoteDrawingStroke
+import com.example.model.notes.NoteFolder
+import com.example.model.notes.NoteLabel
+import com.example.model.notes.NoteSection
+import com.example.model.notes.NoteSortOrder
+import com.example.model.notes.NoteType
+import com.example.model.notes.NotesDomainRules
 import com.example.engine.PdfAddedImageItem
 import com.example.engine.PdfAddedTextItem
 import com.example.engine.PdfComparisonReport
@@ -70,11 +80,17 @@ enum class DocumentSortOrder(val spanishLabel: String) {
     MODIFIED_DESC("Más recientes"),
     NAME_ASC("Nombre (A–Z)"),
     SIZE_DESC("Mayor tamaño"),
-    FORMAT("Formato")
+    FORMAT("Formato"),
+    MANUAL("Orden manual")
 }
 
 sealed interface ActiveScreen {
     data object Browser : ActiveScreen
+    data object Notes : ActiveScreen
+    data class NoteEditor(
+        val noteId: String,
+        val returnTo: ActiveScreen = Notes
+    ) : ActiveScreen
     data object Templates : ActiveScreen
     data object Settings : ActiveScreen
     data object Scanner : ActiveScreen
@@ -134,10 +150,27 @@ internal object DocumentBrowserListRules {
         }
 
         val sorted = when (sort) {
-            DocumentSortOrder.MODIFIED_DESC -> filtered.sortedByDescending { maxOf(it.lastModified, it.lastOpenedAt) }
-            DocumentSortOrder.NAME_ASC -> filtered.sortedBy { it.title.lowercase() }
-            DocumentSortOrder.SIZE_DESC -> filtered.sortedByDescending { it.sizeBytes }
-            DocumentSortOrder.FORMAT -> filtered.sortedBy { it.formatExtension }
+            DocumentSortOrder.MODIFIED_DESC -> filtered.sortedWith(
+                compareByDescending<DocumentEntity> { it.isPinned }
+                    .thenByDescending { maxOf(it.lastModified, it.lastOpenedAt) }
+            )
+            DocumentSortOrder.NAME_ASC -> filtered.sortedWith(
+                compareByDescending<DocumentEntity> { it.isPinned }
+                    .thenBy { it.title.lowercase() }
+            )
+            DocumentSortOrder.SIZE_DESC -> filtered.sortedWith(
+                compareByDescending<DocumentEntity> { it.isPinned }
+                    .thenByDescending { it.sizeBytes }
+            )
+            DocumentSortOrder.FORMAT -> filtered.sortedWith(
+                compareByDescending<DocumentEntity> { it.isPinned }
+                    .thenBy { it.formatExtension }
+            )
+            DocumentSortOrder.MANUAL -> filtered.sortedWith(
+                compareByDescending<DocumentEntity> { it.isPinned }
+                    .thenBy { it.manualOrder }
+                    .thenByDescending { maxOf(it.lastModified, it.lastOpenedAt) }
+            )
         }
 
         val isVistaPrevia = isPreviewScreen && query.isBlank()
@@ -162,10 +195,85 @@ internal object DocumentBrowserListRules {
         }
 
         return if (isVistaPrevia || filter == DocumentFilter.RECENT) {
-            deduplicated.take(10)
+            val pinnedCount = deduplicated.count { it.isPinned }
+            deduplicated.take(maxOf(10, pinnedCount))
         } else {
             deduplicated
         }
+    }
+
+    /**
+     * Combina archivos y notas en la pantalla principal (Todos / Recientes sin carpeta)
+     * manteniendo siempre los elementos anclados fijados arriba y respetando el orden elegido o manual.
+     */
+    fun computeUnifiedHomeItems(
+        visibleDocs: List<DocumentEntity>,
+        allNotes: List<Note>,
+        query: String,
+        filter: DocumentFilter,
+        folder: String?,
+        sort: DocumentSortOrder,
+        isGridView: Boolean
+    ): List<BrowserHomeItem> {
+        val showNotesAlongsideFiles = (filter == DocumentFilter.ALL || filter == DocumentFilter.RECENT) &&
+            folder == null
+        if (!showNotesAlongsideFiles) {
+            return visibleDocs.map { BrowserHomeItem.FileItem(it) }
+        }
+        val foldedQuery = PdfSearchEngine.foldForTextMatch(query)
+        val visibleNotes = allNotes.filter { note ->
+            !note.isTrashed && !note.isArchived && NotesDomainRules.matchesSearchQuery(note, foldedQuery)
+        }
+        val combined: List<BrowserHomeItem> =
+            visibleDocs.map { BrowserHomeItem.FileItem(it) } + visibleNotes.map { BrowserHomeItem.NoteItem(it) }
+
+        val comparator = when (sort) {
+            DocumentSortOrder.MODIFIED_DESC -> compareByDescending<BrowserHomeItem> { it.isPinned }
+                .thenByDescending { it.sortTimestamp }
+            DocumentSortOrder.NAME_ASC -> compareByDescending<BrowserHomeItem> { it.isPinned }
+                .thenBy { it.sortTitle }
+            DocumentSortOrder.SIZE_DESC -> compareByDescending<BrowserHomeItem> { it.isPinned }
+                .thenByDescending { (it as? BrowserHomeItem.FileItem)?.doc?.sizeBytes ?: -1L }
+                .thenByDescending { it.sortTimestamp }
+            DocumentSortOrder.FORMAT -> compareByDescending<BrowserHomeItem> { it.isPinned }
+                .thenBy { (it as? BrowserHomeItem.FileItem)?.doc?.formatExtension ?: "nota" }
+                .thenBy { it.sortTitle }
+            DocumentSortOrder.MANUAL -> compareByDescending<BrowserHomeItem> { it.isPinned }
+                .thenBy { it.manualOrder }
+                .thenByDescending { it.sortTimestamp }
+        }
+        val sorted = combined.sortedWith(comparator)
+        val isVistaPrevia = filter == DocumentFilter.ALL && isGridView && query.isBlank()
+        return if (isVistaPrevia || filter == DocumentFilter.RECENT) {
+            val pinnedCount = sorted.count { it.isPinned }
+            sorted.take(maxOf(10, pinnedCount))
+        } else {
+            sorted
+        }
+    }
+}
+
+sealed interface BrowserHomeItem {
+    val stableKey: String
+    val isPinned: Boolean
+    val manualOrder: Int
+    val sortTimestamp: Long
+    val sortTitle: String
+
+    data class FileItem(val doc: DocumentEntity) : BrowserHomeItem {
+        override val stableKey: String get() = "doc:${doc.id}"
+        override val isPinned: Boolean get() = doc.isPinned
+        override val manualOrder: Int get() = doc.manualOrder
+        override val sortTimestamp: Long get() = maxOf(doc.lastModified, doc.lastOpenedAt)
+        override val sortTitle: String get() = doc.title.lowercase()
+    }
+
+    data class NoteItem(val note: Note) : BrowserHomeItem {
+        override val stableKey: String get() = "note:${note.id}"
+        override val isPinned: Boolean get() = note.isPinned
+        override val manualOrder: Int get() = note.manualOrder
+        override val sortTimestamp: Long get() = note.updatedAt
+        override val sortTitle: String get() = note.effectiveTitle().lowercase()
     }
 }
 
@@ -221,6 +329,9 @@ data class PdfViewerSearchState(
 
 data class BrowserUiState(
     val documents: List<DocumentEntity> = emptyList(),
+    val homeItems: List<BrowserHomeItem> = emptyList(),
+    val noteFolders: List<NoteFolder> = emptyList(),
+    val noteLabels: List<NoteLabel> = emptyList(),
     val searchQuery: String = "",
     val filter: DocumentFilter = DocumentFilter.ALL,
     val selectedFolder: String? = null,
@@ -230,10 +341,29 @@ data class BrowserUiState(
     val isLoading: Boolean = false
 )
 
+data class NotesUiState(
+    val visibleNotes: List<Note> = emptyList(),
+    val allActiveNotesCount: Int = 0,
+    val archivedCount: Int = 0,
+    val trashedCount: Int = 0,
+    val folders: List<NoteFolder> = emptyList(),
+    val childFoldersOfActive: List<NoteFolder> = emptyList(),
+    val noteCountsByFolder: Map<String, Int> = emptyMap(),
+    val breadcrumb: List<NoteFolder> = emptyList(),
+    val labels: List<NoteLabel> = emptyList(),
+    val section: NoteSection = NoteSection.ACTIVE,
+    val activeFolderId: String? = null,
+    val activeLabelId: String? = null,
+    val searchQuery: String = "",
+    val sortOrder: NoteSortOrder = NoteSortOrder.PINNED_FIRST,
+    val isGridView: Boolean = true
+)
+
 class NexoDeskViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database = NexoDeskDatabase.getInstance(application)
     private val repository = DocumentRepository(application, database.documentDao())
+    private val notesRepository = NotesRepository(application, database.notesDao())
     private val preferences = UserPreferencesRepository(application)
 
     private val _searchQuery = MutableStateFlow("")
@@ -241,6 +371,14 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
     private val _selectedFolder = MutableStateFlow<String?>(null)
     private val _sortOrder = MutableStateFlow(DocumentSortOrder.MODIFIED_DESC)
     private val _isLoading = MutableStateFlow(false)
+
+    private val _notesSection = MutableStateFlow(NoteSection.ACTIVE)
+    private val _notesFolderId = MutableStateFlow<String?>(null)
+    private val _notesLabelId = MutableStateFlow<String?>(null)
+    private val _notesSearchQuery = MutableStateFlow("")
+    private val _notesSortOrder = MutableStateFlow(NoteSortOrder.PINNED_FIRST)
+    private val _notesGridView = MutableStateFlow(true)
+    private val _editingNoteId = MutableStateFlow<String?>(null)
 
     private val _activeScreen = MutableStateFlow<ActiveScreen>(ActiveScreen.Browser)
     val activeScreen: StateFlow<ActiveScreen> = _activeScreen.asStateFlow()
@@ -329,6 +467,14 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         initialValue = emptyList()
     )
 
+    private val notesDataBundleFlow = combine(
+        notesRepository.notesFlow,
+        notesRepository.foldersFlow,
+        notesRepository.labelsFlow
+    ) { notes, folders, labels ->
+        Triple(notes, folders, labels)
+    }
+
     val browserState: StateFlow<BrowserUiState> = combine(
         repository.documentsFlow,
         _searchQuery,
@@ -336,7 +482,8 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         _selectedFolder,
         _sortOrder,
         preferences.settings,
-        _isLoading
+        _isLoading,
+        notesDataBundleFlow
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val allDocs = values[0] as List<DocumentEntity>
@@ -346,6 +493,9 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         val sort = values[4] as DocumentSortOrder
         val settings = values[5] as UserSettings
         val loading = values[6] as Boolean
+        @Suppress("UNCHECKED_CAST")
+        val notesBundle = values[7] as Triple<List<Note>, List<NoteFolder>, List<NoteLabel>>
+        val allNotes = notesBundle.first
 
         val trashedCount = allDocs.count { it.isTrashed }
 
@@ -358,8 +508,21 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
             isGridView = settings.isGridView
         )
 
+        val homeItems = DocumentBrowserListRules.computeUnifiedHomeItems(
+            visibleDocs = filteredDocs,
+            allNotes = allNotes,
+            query = query,
+            filter = filter,
+            folder = folder,
+            sort = sort,
+            isGridView = settings.isGridView
+        )
+
         BrowserUiState(
             documents = filteredDocs,
+            homeItems = homeItems,
+            noteFolders = notesBundle.second,
+            noteLabels = notesBundle.third,
             searchQuery = query,
             filter = filter,
             selectedFolder = if (filter == DocumentFilter.TRASH) null else folder,
@@ -372,6 +535,105 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = BrowserUiState(isLoading = true)
+    )
+
+    private val notesScopeFilterFlow = combine(
+        _notesSection,
+        _notesFolderId,
+        _notesLabelId
+    ) { section, folderId, labelId ->
+        Triple(section, folderId, labelId)
+    }
+
+    private val notesDisplayFilterFlow = combine(
+        _notesSearchQuery,
+        _notesSortOrder,
+        _notesGridView
+    ) { query, sort, isGrid ->
+        Triple(query, sort, isGrid)
+    }
+
+    val notesState: StateFlow<NotesUiState> = combine(
+        notesDataBundleFlow,
+        notesScopeFilterFlow,
+        notesDisplayFilterFlow
+    ) { bundle, scopeVals, displayVals ->
+        val allNotes = bundle.first
+        val allFolders = bundle.second
+        val allLabels = bundle.third
+        val section = scopeVals.first
+        val folderId = scopeVals.second
+        val labelId = scopeVals.third
+        val query = displayVals.first
+        val sort = displayVals.second
+        val isGrid = displayVals.third
+
+        val validFolderId = folderId?.takeIf { fid -> allFolders.any { it.id == fid } }
+        val activeNotes = allNotes.filter { !it.isTrashed && !it.isArchived }
+        val archivedCount = allNotes.count { !it.isTrashed && it.isArchived }
+        val trashedNotesCount = allNotes.count { it.isTrashed }
+
+        val countsByFolder = mutableMapOf<String, Int>()
+        val childrenByParent = allFolders.groupBy { it.parentId }
+        fun countTree(fid: String, visited: MutableSet<String>): Int {
+            if (!visited.add(fid)) return 0
+            val direct = activeNotes.count { it.folderId == fid }
+            val sub = childrenByParent[fid].orEmpty().sumOf { child -> countTree(child.id, visited) }
+            val total = direct + sub
+            countsByFolder[fid] = total
+            return total
+        }
+        allFolders.forEach { folder ->
+            if (folder.id !in countsByFolder) countTree(folder.id, mutableSetOf())
+        }
+
+        val childFolders = if (section == NoteSection.ACTIVE && query.isBlank() && labelId == null) {
+            allFolders.filter { it.parentId == validFolderId }.sortedBy { it.name.lowercase() }
+        } else {
+            emptyList()
+        }
+
+        val visibleNotes = NotesDomainRules.computeVisibleNotes(
+            allNotes = allNotes,
+            section = section,
+            activeFolderId = validFolderId,
+            activeLabelId = labelId,
+            query = query,
+            sortOrder = sort
+        )
+
+        NotesUiState(
+            visibleNotes = visibleNotes,
+            allActiveNotesCount = activeNotes.size,
+            archivedCount = archivedCount,
+            trashedCount = trashedNotesCount,
+            folders = allFolders,
+            childFoldersOfActive = childFolders,
+            noteCountsByFolder = countsByFolder,
+            breadcrumb = NotesDomainRules.buildBreadcrumbChain(validFolderId, allFolders),
+            labels = allLabels,
+            section = section,
+            activeFolderId = validFolderId,
+            activeLabelId = labelId,
+            searchQuery = query,
+            sortOrder = sort,
+            isGridView = isGrid
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = NotesUiState()
+    )
+
+    val activeEditingNote: StateFlow<Note?> = combine(
+        notesRepository.notesFlow,
+        _editingNoteId
+    ) { notes, editingId ->
+        if (editingId == null) null else notes.firstOrNull { it.id == editingId }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = null
     )
 
     init {
@@ -651,6 +913,38 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
 
     fun navigateToTemplates() {
         _activeScreen.value = ActiveScreen.Templates
+    }
+
+    fun navigateToNotes() {
+        _openRibbonMenuIndex.value = null
+        _activeScreen.value = ActiveScreen.Notes
+    }
+
+    fun openNoteEditor(noteId: String, returnTo: ActiveScreen = _activeScreen.value) {
+        _editingNoteId.value = noteId
+        val resolvedReturn = when (returnTo) {
+            is ActiveScreen.NoteEditor -> returnTo.returnTo
+            ActiveScreen.Browser -> ActiveScreen.Browser
+            else -> ActiveScreen.Notes
+        }
+        _activeScreen.value = ActiveScreen.NoteEditor(noteId = noteId, returnTo = resolvedReturn)
+    }
+
+    fun navigateBackFromNoteEditor() {
+        val current = _activeScreen.value
+        val target = if (current is ActiveScreen.NoteEditor) current.returnTo else ActiveScreen.Notes
+        _editingNoteId.value = null
+        _activeScreen.value = target
+    }
+
+    fun navigateBackFromNotes() {
+        val currentFolder = _notesFolderId.value
+        if (currentFolder != null && _notesSection.value == NoteSection.ACTIVE) {
+            val parentId = notesState.value.folders.firstOrNull { it.id == currentFolder }?.parentId
+            _notesFolderId.value = parentId
+        } else {
+            _activeScreen.value = ActiveScreen.Browser
+        }
     }
 
     fun navigateToSettings() {
@@ -1553,6 +1847,373 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.removeFromPreview(entity)
             _snackbarMessage.value = "Quitado de vista previa (el archivo no se ha modificado): ${entity.title}"
+        }
+    }
+
+    fun toggleDocumentPin(entity: DocumentEntity) {
+        viewModelScope.launch {
+            repository.togglePin(entity)
+            _snackbarMessage.value = if (entity.isPinned) {
+                "Archivo desanclado: ${entity.title}"
+            } else {
+                "Archivo anclado arriba: ${entity.title}"
+            }
+        }
+    }
+
+    fun reorderBrowserHomeItems(newOrderedKeys: List<String>) {
+        if (newOrderedKeys.isEmpty()) return
+        _sortOrder.value = DocumentSortOrder.MANUAL
+        viewModelScope.launch {
+            val currentItems = browserState.value.homeItems.associateBy { it.stableKey }
+            val pinnedKeys = newOrderedKeys.filter { currentItems[it]?.isPinned == true }
+            val unpinnedKeys = newOrderedKeys.filter { currentItems[it]?.isPinned != true }
+            val partitioned = pinnedKeys + unpinnedKeys
+
+            val docIds = mutableListOf<String>()
+            val noteIds = mutableListOf<String>()
+            partitioned.forEach { key ->
+                when {
+                    key.startsWith("doc:") -> docIds.add(key.removePrefix("doc:"))
+                    key.startsWith("note:") -> noteIds.add(key.removePrefix("note:"))
+                }
+            }
+            // Usar orden global compartido intercalando ambos grupos según partitioned
+            val docOrderPairs = mutableListOf<Pair<String, Int>>()
+            val noteOrderPairs = mutableListOf<Pair<String, Int>>()
+            partitioned.forEachIndexed { idx, key ->
+                when {
+                    key.startsWith("doc:") -> docOrderPairs.add(key.removePrefix("doc:") to idx)
+                    key.startsWith("note:") -> noteOrderPairs.add(key.removePrefix("note:") to idx)
+                }
+            }
+            docOrderPairs.forEach { (id, order) ->
+                database.documentDao().setManualOrder(id, order)
+            }
+            noteOrderPairs.forEach { (id, order) ->
+                database.notesDao().setNoteManualOrder(id, order)
+            }
+        }
+    }
+
+    fun moveBrowserHomeItemStep(stableKey: String, delta: Int) {
+        val items = browserState.value.homeItems.toMutableList()
+        val index = items.indexOfFirst { it.stableKey == stableKey }
+        if (index < 0) return
+        val itemPinned = items[index].isPinned
+        val targetIndex = (index + delta).coerceIn(0, items.lastIndex)
+        if (targetIndex == index || items[targetIndex].isPinned != itemPinned) return
+        val moved = items.removeAt(index)
+        items.add(targetIndex, moved)
+        reorderBrowserHomeItems(items.map { it.stableKey })
+    }
+
+    // ==================== MÓDULO DE NOTAS ====================
+
+    fun setNotesSection(section: NoteSection) {
+        _notesSection.value = section
+        if (section != NoteSection.ACTIVE) {
+            _notesFolderId.value = null
+        }
+    }
+
+    fun setNotesFolder(folderId: String?) {
+        _notesSection.value = NoteSection.ACTIVE
+        _notesFolderId.value = folderId
+    }
+
+    fun setNotesLabel(labelId: String?) {
+        _notesLabelId.value = if (_notesLabelId.value == labelId) null else labelId
+    }
+
+    fun setNotesSearchQuery(query: String) {
+        _notesSearchQuery.value = query
+    }
+
+    fun setNotesSortOrder(order: NoteSortOrder) {
+        _notesSortOrder.value = order
+    }
+
+    fun toggleNotesGridView() {
+        _notesGridView.value = !_notesGridView.value
+    }
+
+    fun createAndOpenNote(
+        noteType: NoteType,
+        folderId: String?,
+        initialTitle: String = "",
+        initialBody: String = "",
+        initialAttachmentPath: String? = null,
+        initialStrokes: List<NoteDrawingStroke> = emptyList(),
+        returnTo: ActiveScreen = _activeScreen.value
+    ) {
+        viewModelScope.launch {
+            val resolvedReturn = if (returnTo == ActiveScreen.Browser) ActiveScreen.Browser else ActiveScreen.Notes
+            notesRepository.createQuickNote(
+                title = initialTitle,
+                body = initialBody,
+                noteType = noteType,
+                folderId = folderId,
+                attachmentPath = initialAttachmentPath,
+                drawingStrokes = initialStrokes
+            ).onSuccess { created ->
+                openNoteEditor(created.id, returnTo = resolvedReturn)
+            }.onFailure { err ->
+                _snackbarMessage.value = "No se pudo crear la nota: ${err.localizedMessage ?: "error inesperado"}"
+            }
+        }
+    }
+
+    fun saveNote(note: Note, silent: Boolean = false) {
+        viewModelScope.launch {
+            notesRepository.saveNote(note).onSuccess {
+                if (!silent) {
+                    _snackbarMessage.value = "Nota guardada"
+                }
+            }.onFailure { err ->
+                _snackbarMessage.value = "No se pudo guardar la nota, inténtalo de nuevo (${err.localizedMessage ?: "error"})"
+            }
+        }
+    }
+
+    fun discardBlankNoteAndReturn(note: Note) {
+        viewModelScope.launch {
+            if (!note.hasContent()) {
+                notesRepository.deleteNotePermanently(note.id)
+                _snackbarMessage.value = "Nota vacía descartada"
+            }
+            navigateBackFromNoteEditor()
+        }
+    }
+
+    fun toggleNotePin(note: Note) {
+        viewModelScope.launch {
+            val newPinned = !note.isPinned
+            notesRepository.togglePin(note.id, newPinned)
+            _snackbarMessage.value = if (newPinned) "Nota anclada arriba" else "Nota desanclada"
+        }
+    }
+
+    fun setNoteArchived(note: Note, archived: Boolean) {
+        viewModelScope.launch {
+            notesRepository.setArchived(note.id, archived)
+            _snackbarMessage.value = if (archived) "Nota archivada en «Archivadas»" else "Nota restaurada de «Archivadas»"
+        }
+    }
+
+    fun moveNoteToFolder(note: Note, folderId: String?) {
+        viewModelScope.launch {
+            notesRepository.moveNoteToFolder(note.id, folderId)
+            val path = NotesDomainRules.formatFolderPath(folderId, notesState.value.folders)
+            _snackbarMessage.value = "Nota movida a $path"
+        }
+    }
+
+    fun duplicateNote(note: Note) {
+        viewModelScope.launch {
+            notesRepository.duplicateNote(note).onSuccess {
+                _snackbarMessage.value = "Copia de nota creada"
+            }.onFailure { err ->
+                _snackbarMessage.value = "No se pudo duplicar la nota: ${err.localizedMessage}"
+            }
+        }
+    }
+
+    fun moveNoteToTrash(note: Note) {
+        viewModelScope.launch {
+            notesRepository.moveNoteToTrash(note.id)
+            _snackbarMessage.value = "Nota movida a la papelera"
+        }
+    }
+
+    fun restoreNoteFromTrash(note: Note) {
+        viewModelScope.launch {
+            notesRepository.restoreNoteFromTrash(note.id)
+            _snackbarMessage.value = "Nota restaurada"
+        }
+    }
+
+    fun deleteNotePermanently(note: Note) {
+        viewModelScope.launch {
+            notesRepository.deleteNotePermanently(note.id)
+            _snackbarMessage.value = "Nota eliminada definitivamente"
+        }
+    }
+
+    fun emptyTrashedNotes() {
+        viewModelScope.launch {
+            val count = notesRepository.emptyTrashedNotes()
+            _snackbarMessage.value = if (count > 0) "Papelera de notas vaciada ($count)" else "La papelera de notas ya está vacía"
+        }
+    }
+
+    fun reorderNotes(orderedIds: List<String>) {
+        if (orderedIds.isEmpty()) return
+        _notesSortOrder.value = NoteSortOrder.MANUAL
+        viewModelScope.launch {
+            val byId = notesState.value.visibleNotes.associateBy { it.id }
+            val pinned = orderedIds.filter { byId[it]?.isPinned == true }
+            val unpinned = orderedIds.filter { byId[it]?.isPinned != true }
+            notesRepository.updateNotesManualOrder(pinned + unpinned)
+        }
+    }
+
+    fun moveNoteStep(noteId: String, delta: Int) {
+        val notes = notesState.value.visibleNotes.toMutableList()
+        val index = notes.indexOfFirst { it.id == noteId }
+        if (index < 0) return
+        val targetIndex = (index + delta).coerceIn(0, notes.lastIndex)
+        if (targetIndex == index || notes[targetIndex].isPinned != notes[index].isPinned) return
+        val moved = notes.removeAt(index)
+        notes.add(targetIndex, moved)
+        reorderNotes(notes.map { it.id })
+    }
+
+    fun createNoteFolder(rawName: String, parentId: String?, onResult: (Result<NoteFolder>) -> Unit = {}) {
+        viewModelScope.launch {
+            val res = notesRepository.createFolder(rawName, parentId)
+            res.onSuccess {
+                _snackbarMessage.value = "Carpeta de notas «${it.name}» creada"
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "No se pudo crear la carpeta"
+            }
+            onResult(res)
+        }
+    }
+
+    fun renameNoteFolder(folderId: String, rawNewName: String, onResult: (Result<Unit>) -> Unit = {}) {
+        viewModelScope.launch {
+            val res = notesRepository.renameFolder(folderId, rawNewName)
+            res.onSuccess {
+                _snackbarMessage.value = "Carpeta renombrada a «${rawNewName.trim()}»"
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "No se pudo renombrar la carpeta"
+            }
+            onResult(res)
+        }
+    }
+
+    fun inspectNoteFolderContents(folderId: String, onReady: (notesCount: Int, subfoldersCount: Int) -> Unit) {
+        viewModelScope.launch {
+            val (nCount, fCount) = notesRepository.folderContentCount(folderId)
+            onReady(nCount, fCount)
+        }
+    }
+
+    fun deleteNoteFolder(folderId: String, moveContentsToRoot: Boolean = true) {
+        viewModelScope.launch {
+            notesRepository.deleteFolder(folderId, moveContentsToRoot = moveContentsToRoot)
+                .onSuccess {
+                    if (_notesFolderId.value == folderId) _notesFolderId.value = null
+                    _snackbarMessage.value = "Carpeta eliminada"
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = "No se pudo eliminar la carpeta: ${err.localizedMessage}"
+                }
+        }
+    }
+
+    fun createNoteLabel(rawName: String, color: NoteColor, onResult: (Result<NoteLabel>) -> Unit = {}) {
+        viewModelScope.launch {
+            val res = notesRepository.createLabel(rawName, color)
+            res.onSuccess {
+                _snackbarMessage.value = "Etiqueta «${it.name}» creada"
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "No se pudo crear la etiqueta"
+            }
+            onResult(res)
+        }
+    }
+
+    fun deleteNoteLabel(labelId: String) {
+        viewModelScope.launch {
+            if (_notesLabelId.value == labelId) _notesLabelId.value = null
+            notesRepository.deleteLabel(labelId)
+            _snackbarMessage.value = "Etiqueta eliminada"
+        }
+    }
+
+    fun toggleLabelOnNote(note: Note, labelId: String) {
+        val nextLabels = if (labelId in note.labelIds) {
+            note.labelIds.filterNot { it == labelId }
+        } else {
+            note.labelIds + labelId
+        }
+        saveNote(note.copy(labelIds = nextLabels), silent = true)
+    }
+
+    fun importImageForNewOrExistingNote(
+        uri: Uri,
+        existingNote: Note? = null,
+        folderId: String? = null,
+        onCompleted: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            notesRepository.importImageUriToMedia(uri).onSuccess { path ->
+                if (existingNote != null) {
+                    val updated = existingNote.copy(attachmentPath = path)
+                    notesRepository.saveNote(updated)
+                    onCompleted(path)
+                } else {
+                    createAndOpenNote(
+                        noteType = NoteType.IMAGE,
+                        folderId = folderId,
+                        initialAttachmentPath = path
+                    )
+                }
+            }.onFailure { err ->
+                _snackbarMessage.value = "No se pudo adjuntar la imagen: ${err.localizedMessage}"
+            }
+        }
+    }
+
+    suspend fun renderNoteDrawingPng(strokes: List<NoteDrawingStroke>, existingPath: String? = null): String? {
+        return notesRepository.renderDrawingToPngFile(strokes, existingPath).getOrElse { err ->
+            _snackbarMessage.value = "No se pudo guardar el dibujo: ${err.localizedMessage}"
+            null
+        }
+    }
+
+    fun allocateNoteCameraTempFile(): File {
+        return File(notesRepository.cameraTempDir, "note_cam_${System.currentTimeMillis()}.jpg")
+    }
+
+    fun buildNoteShareIntent(
+        note: Note,
+        asFile: Boolean,
+        asMarkdown: Boolean = false,
+        onIntentReady: (Intent) -> Unit
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                val ctx = getApplication<Application>()
+                val folderPath = NotesDomainRules.formatFolderPath(note.folderId, notesState.value.folders)
+                val intent = if (asFile) {
+                    val file = notesRepository.exportNoteShareFile(note, folderPath, asMarkdown = asMarkdown)
+                    val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = if (asMarkdown) "text/markdown" else "text/plain"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, note.effectiveTitle())
+                        putExtra(Intent.EXTRA_TEXT, note.previewText().ifBlank { note.effectiveTitle() })
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                } else {
+                    val bodyText = buildString {
+                        if (note.title.isNotBlank()) append(note.title.trim()).append("\n\n")
+                        val preview = note.previewText()
+                        if (preview.isNotBlank()) append(preview)
+                    }.ifBlank { note.effectiveTitle() }
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, note.effectiveTitle())
+                        putExtra(Intent.EXTRA_TEXT, bodyText)
+                    }
+                }
+                onIntentReady(Intent.createChooser(intent, "Compartir nota"))
+            }.onFailure { err ->
+                _snackbarMessage.value = "No se pudo compartir la nota: ${err.localizedMessage}"
+            }
         }
     }
 

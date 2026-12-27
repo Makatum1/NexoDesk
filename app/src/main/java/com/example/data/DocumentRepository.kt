@@ -648,6 +648,16 @@ class DocumentRepository(
         copyEntity
     }
 
+    suspend fun togglePin(entity: DocumentEntity) = withContext(Dispatchers.IO) {
+        dao.setPinned(entity.id, !entity.isPinned)
+    }
+
+    suspend fun updateManualOrders(orderedIds: List<String>) = withContext(Dispatchers.IO) {
+        orderedIds.forEachIndexed { idx, id ->
+            dao.setManualOrder(id, idx)
+        }
+    }
+
     suspend fun removeFromPreview(entity: DocumentEntity) = withContext(Dispatchers.IO) {
         dao.hideFromPreview(entity.id)
         dao.hideGroupFromPreview(entity.title, entity.formatExtension)

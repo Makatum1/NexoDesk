@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,8 +35,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,8 +44,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
@@ -53,6 +57,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
@@ -65,6 +70,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Search
@@ -108,6 +114,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -119,8 +126,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -138,6 +147,8 @@ import com.example.engine.DocumentThumbnailEngine
 import com.example.model.DocumentFormat
 import com.example.model.EsFormat
 import com.example.model.OfficeModule
+import com.example.model.notes.Note
+import com.example.model.notes.NoteColor
 import com.example.ui.components.AboutNexoDeskDialog
 import com.example.ui.components.CreateDocumentDialog
 import com.example.ui.components.DocumentDetailsDialog
@@ -147,12 +158,19 @@ import com.example.ui.components.formatFileSizeSpanish
 import com.example.ui.components.formatRelativeDateSpanish
 import com.example.ui.components.moduleIcon
 import com.example.ui.components.modulePrimaryColor
+import com.example.ui.notes.NoteColorPickerDialog
+import com.example.ui.notes.NoteFolderPickerDialog
+import com.example.ui.notes.NoteGridCard
+import com.example.ui.notes.NoteLabelsDialog
+import com.example.ui.notes.NoteListRow
+import com.example.ui.notes.NoteShareOptionsDialog
 import com.example.ui.theme.CalcGreen
 import com.example.ui.theme.ImpressAmber
 import com.example.ui.theme.NexoOrange
 import com.example.ui.theme.PdfRed
 import com.example.ui.theme.ScannerTeal
 import com.example.ui.theme.WriterBlue
+import com.example.viewmodel.BrowserHomeItem
 import com.example.viewmodel.BrowserUiState
 import com.example.viewmodel.DocumentFilter
 import com.example.viewmodel.DocumentSortOrder
@@ -189,7 +207,24 @@ fun DocumentBrowserScreen(
     onDeleteFolder: (String) -> Unit = {},
     onMoveToFolder: (DocumentEntity, String) -> Unit = { _, _ -> },
     onRestoreFromTrash: (DocumentEntity) -> Unit = {},
-    onEmptyTrash: () -> Unit = {}
+    onEmptyTrash: () -> Unit = {},
+    isDarkTheme: Boolean = false,
+    onOpenNotes: () -> Unit = {},
+    onOpenNote: (Note) -> Unit = {},
+    onTogglePinDocument: (DocumentEntity) -> Unit = {},
+    onTogglePinNote: (Note) -> Unit = {},
+    onMoveHomeItemStep: (String, Int) -> Unit = { _, _ -> },
+    onReorderHomeItems: (List<String>) -> Unit = {},
+    onChangeNoteColor: (Note, NoteColor) -> Unit = { _, _ -> },
+    onToggleLabelOnNote: (Note, String) -> Unit = { _, _ -> },
+    onCreateNoteLabel: (String, NoteColor) -> Unit = { _, _ -> },
+    onDeleteNoteLabel: (String) -> Unit = {},
+    onMoveNoteToFolder: (Note, String?) -> Unit = { _, _ -> },
+    onCreateNoteFolder: (String, String?) -> Unit = { _, _ -> },
+    onArchiveNote: (Note, Boolean) -> Unit = { _, _ -> },
+    onDuplicateNote: (Note) -> Unit = {},
+    onShareNote: (Note, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onDeleteNoteToTrash: (Note) -> Unit = {}
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -205,6 +240,10 @@ fun DocumentBrowserScreen(
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showEmptyTrashConfirm by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
+    var noteColorTarget by remember { mutableStateOf<Note?>(null) }
+    var noteLabelsTarget by remember { mutableStateOf<Note?>(null) }
+    var noteMoveTarget by remember { mutableStateOf<Note?>(null) }
+    var noteShareTarget by remember { mutableStateOf<Note?>(null) }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -362,6 +401,16 @@ fun DocumentBrowserScreen(
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
                 DrawerNavItem(
+                    label = "Notas",
+                    icon = Icons.AutoMirrored.Filled.StickyNote2,
+                    iconTint = NexoOrange,
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        onOpenNotes()
+                    }
+                )
+                DrawerNavItem(
                     label = "Escáner",
                     icon = Icons.Filled.DocumentScanner,
                     iconTint = ScannerTeal,
@@ -451,6 +500,7 @@ fun DocumentBrowserScreen(
                         },
                         onSelectFolder = { folder -> onFolderSelect(folder) },
                         onToggleGridView = onToggleGridView,
+                        onOpenNotes = onOpenNotes,
                         onToggleSearch = {
                             showSearchBar = !showSearchBar
                             if (!showSearchBar) onSearchChange("")
@@ -506,6 +556,15 @@ fun DocumentBrowserScreen(
                             }
                         },
                         actions = {
+                            IconButton(
+                                onClick = onOpenNotes,
+                                modifier = Modifier.testTag("list_open_notes_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.StickyNote2,
+                                    contentDescription = "Abrir Notas"
+                                )
+                            }
                             IconButton(
                                 onClick = {
                                     showSearchBar = !showSearchBar
@@ -809,7 +868,7 @@ fun DocumentBrowserScreen(
                         }
                     }
 
-                    if (uiState.documents.isEmpty() && !uiState.isLoading) {
+                    if (uiState.homeItems.isEmpty() && !uiState.isLoading) {
                         EmptyDocumentsState(
                             hasSearch = uiState.searchQuery.isNotBlank(),
                             onCreateClick = { fabExpanded = true },
@@ -817,80 +876,75 @@ fun DocumentBrowserScreen(
                         )
                     } else if (uiState.settings.isGridView) {
                         val isInVistaPrevia = uiState.filter == DocumentFilter.ALL && uiState.selectedFolder == null
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(3),
-                            contentPadding = PaddingValues(
-                                start = 12.dp,
-                                end = 12.dp,
-                                top = 10.dp,
-                                bottom = 96.dp
-                            ),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("documents_grid_3col")
-                        ) {
-                            items(uiState.documents, key = { it.id }) { doc ->
-                                DocumentGridCard(
-                                    doc = doc,
-                                    onClick = { onOpenDocument(doc) },
-                                    onToggleFavorite = { onToggleFavorite(doc) },
-                                    onRename = { renameTarget = doc },
-                                    onDuplicate = { onDuplicateDocument(doc) },
-                                    onExportPdfToDocx = { onConvertFormat(doc, DocumentFormat.DOCX) },
-                                    onOpenPdfTools = { onOpenPdfTools(doc) },
-                                    onOpenPdfOrganizer = { onOpenPdfOrganizer(doc) },
-                                    onOpenPdfAnnotate = { onOpenPdfAnnotate(doc) },
-                                    onOpenPdfEdit = { onOpenPdfEdit(doc) },
-                                    onExportFile = { onExportDocument(doc, false) },
-                                    onExportPdf = { onExportDocument(doc, true) },
-                                    onShare = { onShareDocument(doc, false) },
-                                    onMoveToFolder = { moveFolderTarget = doc },
-                                    onRestoreFromTrash = { onRestoreFromTrash(doc) },
-                                    onDetails = { detailsTarget = doc },
-                                    onDelete = { deleteTarget = doc },
-                                    onRemoveFromPreview = if (isInVistaPrevia) {
-                                        { onRemoveFromPreview(doc) }
-                                    } else {
-                                        null
-                                    }
-                                )
-                            }
-                        }
+                        BrowserHomeGridSection(
+                            items = uiState.homeItems,
+                            uiState = uiState,
+                            isDarkTheme = isDarkTheme,
+                            isInVistaPrevia = isInVistaPrevia,
+                            showReorderControls = uiState.sortOrder == DocumentSortOrder.MANUAL,
+                            onOpenDocument = onOpenDocument,
+                            onOpenNote = onOpenNote,
+                            onToggleFavorite = onToggleFavorite,
+                            onTogglePinDocument = onTogglePinDocument,
+                            onTogglePinNote = onTogglePinNote,
+                            onMoveStep = onMoveHomeItemStep,
+                            onReorderItems = onReorderHomeItems,
+                            onRenameDoc = { renameTarget = it },
+                            onDuplicateDoc = onDuplicateDocument,
+                            onConvertDoc = { d -> onConvertFormat(d, DocumentFormat.DOCX) },
+                            onOpenPdfTools = onOpenPdfTools,
+                            onOpenPdfOrganizer = onOpenPdfOrganizer,
+                            onOpenPdfAnnotate = onOpenPdfAnnotate,
+                            onOpenPdfEdit = onOpenPdfEdit,
+                            onExportDoc = onExportDocument,
+                            onShareDoc = onShareDocument,
+                            onMoveFolderDoc = { moveFolderTarget = it },
+                            onRestoreDoc = onRestoreFromTrash,
+                            onDetailsDoc = { detailsTarget = it },
+                            onDeleteDoc = { deleteTarget = it },
+                            onRemoveFromPreview = onRemoveFromPreview,
+                            onChangeNoteColor = { noteColorTarget = it },
+                            onEditNoteLabels = { noteLabelsTarget = it },
+                            onMoveNoteFolder = { noteMoveTarget = it },
+                            onArchiveNote = onArchiveNote,
+                            onDuplicateNote = onDuplicateNote,
+                            onShareNote = { noteShareTarget = it },
+                            onDeleteNote = onDeleteNoteToTrash
+                        )
                     } else {
-                        LazyColumn(
-                            contentPadding = PaddingValues(
-                                start = 16.dp,
-                                end = 16.dp,
-                                top = 8.dp,
-                                bottom = 96.dp
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(uiState.documents, key = { it.id }) { doc ->
-                                DocumentListRow(
-                                    doc = doc,
-                                    onClick = { onOpenDocument(doc) },
-                                    onToggleFavorite = { onToggleFavorite(doc) },
-                                    onRename = { renameTarget = doc },
-                                    onDuplicate = { onDuplicateDocument(doc) },
-                                    onExportPdfToDocx = { onConvertFormat(doc, DocumentFormat.DOCX) },
-                                    onOpenPdfTools = { onOpenPdfTools(doc) },
-                                    onOpenPdfOrganizer = { onOpenPdfOrganizer(doc) },
-                                    onOpenPdfAnnotate = { onOpenPdfAnnotate(doc) },
-                                    onOpenPdfEdit = { onOpenPdfEdit(doc) },
-                                    onExportFile = { onExportDocument(doc, false) },
-                                    onExportPdf = { onExportDocument(doc, true) },
-                                    onShare = { onShareDocument(doc, false) },
-                                    onMoveToFolder = { moveFolderTarget = doc },
-                                    onRestoreFromTrash = { onRestoreFromTrash(doc) },
-                                    onDetails = { detailsTarget = doc },
-                                    onDelete = { deleteTarget = doc }
-                                )
-                            }
-                        }
+                        BrowserHomeListSection(
+                            items = uiState.homeItems,
+                            uiState = uiState,
+                            isDarkTheme = isDarkTheme,
+                            showReorderControls = uiState.sortOrder == DocumentSortOrder.MANUAL,
+                            onOpenDocument = onOpenDocument,
+                            onOpenNote = onOpenNote,
+                            onToggleFavorite = onToggleFavorite,
+                            onTogglePinDocument = onTogglePinDocument,
+                            onTogglePinNote = onTogglePinNote,
+                            onMoveStep = onMoveHomeItemStep,
+                            onReorderItems = onReorderHomeItems,
+                            onRenameDoc = { renameTarget = it },
+                            onDuplicateDoc = onDuplicateDocument,
+                            onConvertDoc = { d -> onConvertFormat(d, DocumentFormat.DOCX) },
+                            onOpenPdfTools = onOpenPdfTools,
+                            onOpenPdfOrganizer = onOpenPdfOrganizer,
+                            onOpenPdfAnnotate = onOpenPdfAnnotate,
+                            onOpenPdfEdit = onOpenPdfEdit,
+                            onExportDoc = onExportDocument,
+                            onShareDoc = onShareDocument,
+                            onMoveFolderDoc = { moveFolderTarget = it },
+                            onRestoreDoc = onRestoreFromTrash,
+                            onDetailsDoc = { detailsTarget = it },
+                            onDeleteDoc = { deleteTarget = it },
+                            onChangeNoteColor = { noteColorTarget = it },
+                            onEditNoteLabels = { noteLabelsTarget = it },
+                            onMoveNoteFolder = { noteMoveTarget = it },
+                            onArchiveNote = onArchiveNote,
+                            onDuplicateNote = onDuplicateNote,
+                            onShareNote = { noteShareTarget = it },
+                            onDeleteNote = onDeleteNoteToTrash
+                        )
                     }
                 }
 
@@ -1100,6 +1154,372 @@ fun DocumentBrowserScreen(
     if (showAboutDialog) {
         AboutNexoDeskDialog(onDismiss = { showAboutDialog = false })
     }
+
+    noteColorTarget?.let { note ->
+        NoteColorPickerDialog(
+            currentColor = note.color,
+            isDarkTheme = isDarkTheme,
+            onDismiss = { noteColorTarget = null },
+            onSelectColor = { col -> onChangeNoteColor(note, col) }
+        )
+    }
+
+    noteLabelsTarget?.let { target ->
+        val latestNote = (uiState.homeItems.firstOrNull {
+            it is BrowserHomeItem.NoteItem && it.note.id == target.id
+        } as? BrowserHomeItem.NoteItem)?.note ?: target
+        NoteLabelsDialog(
+            allLabels = uiState.noteLabels,
+            selectedLabelIds = latestNote.labelIds,
+            onToggleLabel = { lid -> onToggleLabelOnNote(latestNote, lid) },
+            onCreateLabel = onCreateNoteLabel,
+            onDeleteLabel = onDeleteNoteLabel,
+            onDismiss = { noteLabelsTarget = null }
+        )
+    }
+
+    noteMoveTarget?.let { note ->
+        NoteFolderPickerDialog(
+            title = "Mover nota a carpeta",
+            subtitle = "Elige la nueva ubicación para «${note.effectiveTitle()}».",
+            confirmLabel = "Mover aquí",
+            folders = uiState.noteFolders,
+            initialSelectedFolderId = note.folderId,
+            onDismiss = { noteMoveTarget = null },
+            onCreateInlineFolder = onCreateNoteFolder,
+            onConfirm = { fid ->
+                noteMoveTarget = null
+                onMoveNoteToFolder(note, fid)
+            }
+        )
+    }
+
+    noteShareTarget?.let { note ->
+        NoteShareOptionsDialog(
+            noteTitle = note.effectiveTitle(),
+            onDismiss = { noteShareTarget = null },
+            onShareAsText = { noteShareTarget = null; onShareNote(note, false, false) },
+            onShareAsTxtFile = { noteShareTarget = null; onShareNote(note, true, false) },
+            onShareAsMarkdownFile = { noteShareTarget = null; onShareNote(note, true, true) }
+        )
+    }
+}
+
+@Composable
+private fun BrowserManualOrderBanner() {
+    Surface(
+        color = NexoOrange.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(Icons.Filled.DragHandle, null, tint = NexoOrange, modifier = Modifier.size(16.dp))
+            Text(
+                text = "Orden manual: arrastra ≡ o usa ↑ ↓ para mover archivos y notas",
+                style = MaterialTheme.typography.labelMedium,
+                color = NexoOrange
+            )
+        }
+    }
+}
+
+@Composable
+private fun BrowserHomeGridSection(
+    items: List<BrowserHomeItem>,
+    uiState: BrowserUiState,
+    isDarkTheme: Boolean,
+    isInVistaPrevia: Boolean,
+    showReorderControls: Boolean,
+    onOpenDocument: (DocumentEntity) -> Unit,
+    onOpenNote: (Note) -> Unit,
+    onToggleFavorite: (DocumentEntity) -> Unit,
+    onTogglePinDocument: (DocumentEntity) -> Unit,
+    onTogglePinNote: (Note) -> Unit,
+    onMoveStep: (String, Int) -> Unit,
+    onReorderItems: (List<String>) -> Unit,
+    onRenameDoc: (DocumentEntity) -> Unit,
+    onDuplicateDoc: (DocumentEntity) -> Unit,
+    onConvertDoc: (DocumentEntity) -> Unit,
+    onOpenPdfTools: (DocumentEntity) -> Unit,
+    onOpenPdfOrganizer: (DocumentEntity) -> Unit,
+    onOpenPdfAnnotate: (DocumentEntity) -> Unit,
+    onOpenPdfEdit: (DocumentEntity) -> Unit,
+    onExportDoc: (DocumentEntity, Boolean) -> Unit,
+    onShareDoc: (DocumentEntity, Boolean) -> Unit,
+    onMoveFolderDoc: (DocumentEntity) -> Unit,
+    onRestoreDoc: (DocumentEntity) -> Unit,
+    onDetailsDoc: (DocumentEntity) -> Unit,
+    onDeleteDoc: (DocumentEntity) -> Unit,
+    onRemoveFromPreview: (DocumentEntity) -> Unit,
+    onChangeNoteColor: (Note) -> Unit,
+    onEditNoteLabels: (Note) -> Unit,
+    onMoveNoteFolder: (Note) -> Unit,
+    onArchiveNote: (Note, Boolean) -> Unit,
+    onDuplicateNote: (Note) -> Unit,
+    onShareNote: (Note) -> Unit,
+    onDeleteNote: (Note) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val labelsById = remember(uiState.noteLabels) { uiState.noteLabels.associateBy { it.id } }
+    var draggedKey by remember { mutableStateOf<String?>(null) }
+    var dragDeltaY by remember { mutableFloatStateOf(0f) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (showReorderControls) {
+            BrowserManualOrderBanner()
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 96.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("documents_grid_3col")
+        ) {
+            itemsIndexed(items, key = { _, item -> item.stableKey }) { idx, entry ->
+                val dragMod = if (showReorderControls) {
+                    Modifier.pointerInput(entry.stableKey, items.size) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                draggedKey = entry.stableKey
+                                dragDeltaY = 0f
+                            },
+                            onDragCancel = { draggedKey = null; dragDeltaY = 0f },
+                            onDragEnd = {
+                                val rowDelta = (dragDeltaY / 160f).toInt() * 3
+                                if (rowDelta != 0) {
+                                    val target = (idx + rowDelta).coerceIn(0, items.lastIndex)
+                                    val keys = items.map { it.stableKey }.toMutableList()
+                                    val moved = keys.removeAt(idx)
+                                    keys.add(target, moved)
+                                    onReorderItems(keys)
+                                }
+                                draggedKey = null
+                                dragDeltaY = 0f
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragDeltaY += dragAmount.y
+                            }
+                        )
+                    }
+                } else Modifier
+
+                val liftModifier = if (draggedKey == entry.stableKey) {
+                    Modifier.graphicsLayer {
+                        translationY = dragDeltaY
+                        scaleX = 1.03f
+                        scaleY = 1.03f
+                    }
+                } else Modifier
+
+                Box(modifier = liftModifier) {
+                    when (entry) {
+                        is BrowserHomeItem.FileItem -> {
+                            val doc = entry.doc
+                            DocumentGridCard(
+                                doc = doc,
+                                showReorderControls = showReorderControls,
+                                dragHandleModifier = dragMod,
+                                onClick = { onOpenDocument(doc) },
+                                onToggleFavorite = { onToggleFavorite(doc) },
+                                onTogglePin = { onTogglePinDocument(doc) },
+                                onMoveUp = { onMoveStep(entry.stableKey, -1) },
+                                onMoveDown = { onMoveStep(entry.stableKey, +1) },
+                                onRename = { onRenameDoc(doc) },
+                                onDuplicate = { onDuplicateDoc(doc) },
+                                onExportPdfToDocx = { onConvertDoc(doc) },
+                                onOpenPdfTools = { onOpenPdfTools(doc) },
+                                onOpenPdfOrganizer = { onOpenPdfOrganizer(doc) },
+                                onOpenPdfAnnotate = { onOpenPdfAnnotate(doc) },
+                                onOpenPdfEdit = { onOpenPdfEdit(doc) },
+                                onExportFile = { onExportDoc(doc, false) },
+                                onExportPdf = { onExportDoc(doc, true) },
+                                onShare = { onShareDoc(doc, false) },
+                                onMoveToFolder = { onMoveFolderDoc(doc) },
+                                onRestoreFromTrash = { onRestoreDoc(doc) },
+                                onDetails = { onDetailsDoc(doc) },
+                                onDelete = { onDeleteDoc(doc) },
+                                onRemoveFromPreview = if (isInVistaPrevia) {
+                                    { onRemoveFromPreview(doc) }
+                                } else null
+                            )
+                        }
+                        is BrowserHomeItem.NoteItem -> {
+                            val note = entry.note
+                            NoteGridCard(
+                                note = note,
+                                labelsById = labelsById,
+                                folders = uiState.noteFolders,
+                                isDarkTheme = isDarkTheme,
+                                showReorderButtons = showReorderControls,
+                                onClick = { onOpenNote(note) },
+                                onTogglePin = { onTogglePinNote(note) },
+                                onChangeColor = { onChangeNoteColor(note) },
+                                onEditLabels = { onEditNoteLabels(note) },
+                                onMoveToFolder = { onMoveNoteFolder(note) },
+                                onToggleArchive = { onArchiveNote(note, !note.isArchived) },
+                                onDuplicate = { onDuplicateNote(note) },
+                                onShare = { onShareNote(note) },
+                                onMoveUp = { onMoveStep(entry.stableKey, -1) },
+                                onMoveDown = { onMoveStep(entry.stableKey, +1) },
+                                onTrashOrDelete = { onDeleteNote(note) },
+                                onRestore = {}
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowserHomeListSection(
+    items: List<BrowserHomeItem>,
+    uiState: BrowserUiState,
+    isDarkTheme: Boolean,
+    showReorderControls: Boolean,
+    onOpenDocument: (DocumentEntity) -> Unit,
+    onOpenNote: (Note) -> Unit,
+    onToggleFavorite: (DocumentEntity) -> Unit,
+    onTogglePinDocument: (DocumentEntity) -> Unit,
+    onTogglePinNote: (Note) -> Unit,
+    onMoveStep: (String, Int) -> Unit,
+    onReorderItems: (List<String>) -> Unit,
+    onRenameDoc: (DocumentEntity) -> Unit,
+    onDuplicateDoc: (DocumentEntity) -> Unit,
+    onConvertDoc: (DocumentEntity) -> Unit,
+    onOpenPdfTools: (DocumentEntity) -> Unit,
+    onOpenPdfOrganizer: (DocumentEntity) -> Unit,
+    onOpenPdfAnnotate: (DocumentEntity) -> Unit,
+    onOpenPdfEdit: (DocumentEntity) -> Unit,
+    onExportDoc: (DocumentEntity, Boolean) -> Unit,
+    onShareDoc: (DocumentEntity, Boolean) -> Unit,
+    onMoveFolderDoc: (DocumentEntity) -> Unit,
+    onRestoreDoc: (DocumentEntity) -> Unit,
+    onDetailsDoc: (DocumentEntity) -> Unit,
+    onDeleteDoc: (DocumentEntity) -> Unit,
+    onChangeNoteColor: (Note) -> Unit,
+    onEditNoteLabels: (Note) -> Unit,
+    onMoveNoteFolder: (Note) -> Unit,
+    onArchiveNote: (Note, Boolean) -> Unit,
+    onDuplicateNote: (Note) -> Unit,
+    onShareNote: (Note) -> Unit,
+    onDeleteNote: (Note) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val labelsById = remember(uiState.noteLabels) { uiState.noteLabels.associateBy { it.id } }
+    var draggedKey by remember { mutableStateOf<String?>(null) }
+    var dragDeltaY by remember { mutableFloatStateOf(0f) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (showReorderControls) {
+            BrowserManualOrderBanner()
+        }
+        LazyColumn(
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            itemsIndexed(items, key = { _, item -> item.stableKey }) { idx, entry ->
+                val dragMod = if (showReorderControls) {
+                    Modifier.pointerInput(entry.stableKey, items.size) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                draggedKey = entry.stableKey
+                                dragDeltaY = 0f
+                            },
+                            onDragCancel = { draggedKey = null; dragDeltaY = 0f },
+                            onDragEnd = {
+                                val deltaIdx = (dragDeltaY / 110f).toInt()
+                                if (deltaIdx != 0) {
+                                    val target = (idx + deltaIdx).coerceIn(0, items.lastIndex)
+                                    val keys = items.map { it.stableKey }.toMutableList()
+                                    val moved = keys.removeAt(idx)
+                                    keys.add(target, moved)
+                                    onReorderItems(keys)
+                                }
+                                draggedKey = null
+                                dragDeltaY = 0f
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragDeltaY += dragAmount.y
+                            }
+                        )
+                    }
+                } else Modifier
+
+                val rowLift = if (draggedKey == entry.stableKey) {
+                    Modifier.graphicsLayer { translationY = dragDeltaY; scaleX = 1.02f; scaleY = 1.02f }
+                } else Modifier
+
+                Box(modifier = rowLift.then(dragMod)) {
+                    when (entry) {
+                        is BrowserHomeItem.FileItem -> {
+                            val doc = entry.doc
+                            DocumentListRow(
+                                doc = doc,
+                                showReorderControls = showReorderControls,
+                                dragHandleModifier = dragMod,
+                                onClick = { onOpenDocument(doc) },
+                                onToggleFavorite = { onToggleFavorite(doc) },
+                                onTogglePin = { onTogglePinDocument(doc) },
+                                onMoveUp = { onMoveStep(entry.stableKey, -1) },
+                                onMoveDown = { onMoveStep(entry.stableKey, +1) },
+                                onRename = { onRenameDoc(doc) },
+                                onDuplicate = { onDuplicateDoc(doc) },
+                                onExportPdfToDocx = { onConvertDoc(doc) },
+                                onOpenPdfTools = { onOpenPdfTools(doc) },
+                                onOpenPdfOrganizer = { onOpenPdfOrganizer(doc) },
+                                onOpenPdfAnnotate = { onOpenPdfAnnotate(doc) },
+                                onOpenPdfEdit = { onOpenPdfEdit(doc) },
+                                onExportFile = { onExportDoc(doc, false) },
+                                onExportPdf = { onExportDoc(doc, true) },
+                                onShare = { onShareDoc(doc, false) },
+                                onMoveToFolder = { onMoveFolderDoc(doc) },
+                                onRestoreFromTrash = { onRestoreDoc(doc) },
+                                onDetails = { onDetailsDoc(doc) },
+                                onDelete = { onDeleteDoc(doc) }
+                            )
+                        }
+                        is BrowserHomeItem.NoteItem -> {
+                            val note = entry.note
+                            NoteListRow(
+                                note = note,
+                                labelsById = labelsById,
+                                folders = uiState.noteFolders,
+                                isDarkTheme = isDarkTheme,
+                                showReorderButtons = showReorderControls,
+                                onClick = { onOpenNote(note) },
+                                onTogglePin = { onTogglePinNote(note) },
+                                onChangeColor = { onChangeNoteColor(note) },
+                                onEditLabels = { onEditNoteLabels(note) },
+                                onMoveToFolder = { onMoveNoteFolder(note) },
+                                onToggleArchive = { onArchiveNote(note, !note.isArchived) },
+                                onDuplicate = { onDuplicateNote(note) },
+                                onShare = { onShareNote(note) },
+                                onMoveUp = { onMoveStep(entry.stableKey, -1) },
+                                onMoveDown = { onMoveStep(entry.stableKey, +1) },
+                                onTrashOrDelete = { onDeleteNote(note) },
+                                onRestore = {}
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1277,6 +1697,7 @@ private fun GridPillTopBar(
     onSelectFilter: (DocumentFilter) -> Unit,
     onSelectFolder: (String) -> Unit,
     onToggleGridView: () -> Unit,
+    onOpenNotes: () -> Unit = {},
     onToggleSearch: () -> Unit,
     onSortChange: (DocumentSortOrder) -> Unit,
     onOpenDrawer: () -> Unit,
@@ -1392,6 +1813,25 @@ private fun GridPillTopBar(
                             )
                         }
                     }
+                }
+            }
+
+            Surface(
+                onClick = onOpenNotes,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 1.dp,
+                modifier = Modifier
+                    .size(36.dp)
+                    .testTag("grid_open_notes_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.StickyNote2,
+                        contentDescription = "Abrir Notas",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
             }
         }
@@ -1523,7 +1963,12 @@ private fun DocumentGridCard(
     onRestoreFromTrash: () -> Unit = {},
     onDetails: () -> Unit,
     onDelete: () -> Unit,
-    onRemoveFromPreview: (() -> Unit)? = null
+    onRemoveFromPreview: (() -> Unit)? = null,
+    showReorderControls: Boolean = false,
+    dragHandleModifier: Modifier = Modifier,
+    onTogglePin: () -> Unit = {},
+    onMoveUp: () -> Unit = {},
+    onMoveDown: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -1580,6 +2025,25 @@ private fun DocumentGridCard(
                     modifier = Modifier.size(28.dp)
                 )
             }
+            if (doc.isPinned) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .size(20.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.PushPin,
+                            contentDescription = "Anclado",
+                            tint = NexoOrange,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
+            }
         }
 
         Spacer(Modifier.height(6.dp))
@@ -1616,6 +2080,27 @@ private fun DocumentGridCard(
             overflow = TextOverflow.Ellipsis
         )
 
+        if (showReorderControls) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(top = 2.dp)
+            ) {
+                IconButton(onClick = onMoveUp, modifier = Modifier.size(22.dp)) {
+                    Icon(Icons.Filled.ArrowUpward, "Subir", modifier = Modifier.size(13.dp))
+                }
+                Icon(
+                    Icons.Filled.DragHandle,
+                    "Arrastrar",
+                    modifier = dragHandleModifier.size(16.dp),
+                    tint = NexoOrange
+                )
+                IconButton(onClick = onMoveDown, modifier = Modifier.size(22.dp)) {
+                    Icon(Icons.Filled.ArrowDownward, "Bajar", modifier = Modifier.size(13.dp))
+                }
+            }
+        }
+
         Box(modifier = Modifier.size(0.dp)) {
             DocumentOverflowMenu(
                 expanded = menuOpen,
@@ -1635,7 +2120,10 @@ private fun DocumentGridCard(
                 onRestoreFromTrash = onRestoreFromTrash,
                 onDetails = onDetails,
                 onDelete = onDelete,
-                onRemoveFromPreview = onRemoveFromPreview
+                onRemoveFromPreview = onRemoveFromPreview,
+                onTogglePin = onTogglePin,
+                onMoveUp = onMoveUp,
+                onMoveDown = onMoveDown
             )
         }
     }
@@ -1659,7 +2147,12 @@ private fun DocumentListRow(
     onMoveToFolder: () -> Unit = {},
     onRestoreFromTrash: () -> Unit = {},
     onDetails: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    showReorderControls: Boolean = false,
+    dragHandleModifier: Modifier = Modifier,
+    onTogglePin: () -> Unit = {},
+    onMoveUp: () -> Unit = {},
+    onMoveDown: () -> Unit = {}
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val isPdf = doc.format == DocumentFormat.PDF
@@ -1680,6 +2173,15 @@ private fun DocumentListRow(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (showReorderControls) {
+                Icon(
+                    Icons.Filled.DragHandle,
+                    "Arrastrar",
+                    tint = NexoOrange,
+                    modifier = dragHandleModifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+            }
             Box(
                 modifier = Modifier
                     .size(44.dp)
@@ -1711,12 +2213,28 @@ private fun DocumentListRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            if (doc.isPinned) {
+                Icon(
+                    imageVector = Icons.Filled.PushPin,
+                    contentDescription = "Anclado arriba",
+                    tint = NexoOrange,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
             IconButton(onClick = onToggleFavorite) {
                 Icon(
                     imageVector = if (doc.isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
                     contentDescription = "Favorito",
                     tint = if (doc.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            if (showReorderControls) {
+                IconButton(onClick = onMoveUp, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Filled.ArrowUpward, "Subir", modifier = Modifier.size(16.dp))
+                }
+                IconButton(onClick = onMoveDown, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Filled.ArrowDownward, "Bajar", modifier = Modifier.size(16.dp))
+                }
             }
             Box {
                 IconButton(onClick = { menuOpen = true }) {
@@ -1739,7 +2257,10 @@ private fun DocumentListRow(
                     onMoveToFolder = onMoveToFolder,
                     onRestoreFromTrash = onRestoreFromTrash,
                     onDetails = onDetails,
-                    onDelete = onDelete
+                    onDelete = onDelete,
+                    onTogglePin = onTogglePin,
+                    onMoveUp = onMoveUp,
+                    onMoveDown = onMoveDown
                 )
             }
         }
@@ -1765,7 +2286,10 @@ private fun DocumentOverflowMenu(
     onRestoreFromTrash: () -> Unit,
     onDetails: () -> Unit,
     onDelete: () -> Unit,
-    onRemoveFromPreview: (() -> Unit)? = null
+    onRemoveFromPreview: (() -> Unit)? = null,
+    onTogglePin: () -> Unit = {},
+    onMoveUp: () -> Unit = {},
+    onMoveDown: () -> Unit = {}
 ) {
     val isPdf = doc.format == DocumentFormat.PDF
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
@@ -1816,6 +2340,22 @@ private fun DocumentOverflowMenu(
             )
             HorizontalDivider()
         }
+        DropdownMenuItem(
+            text = { Text(if (doc.isPinned) "Desanclar" else "Anclar arriba", color = NexoOrange) },
+            leadingIcon = { Icon(Icons.Filled.PushPin, null, tint = NexoOrange) },
+            onClick = { onDismiss(); onTogglePin() }
+        )
+        DropdownMenuItem(
+            text = { Text("Subir posición") },
+            leadingIcon = { Icon(Icons.Filled.ArrowUpward, null) },
+            onClick = { onDismiss(); onMoveUp() }
+        )
+        DropdownMenuItem(
+            text = { Text("Bajar posición") },
+            leadingIcon = { Icon(Icons.Filled.ArrowDownward, null) },
+            onClick = { onDismiss(); onMoveDown() }
+        )
+        HorizontalDivider()
         DropdownMenuItem(
             text = { Text("Renombrar") },
             leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, null) },
