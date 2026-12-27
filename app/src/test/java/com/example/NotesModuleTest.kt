@@ -262,6 +262,34 @@ class NotesModuleTest {
         )
         assertTrue(pdfOnly.all { it is BrowserHomeItem.FileItem })
         assertEquals(listOf("doc:f1"), pdfOnly.map { it.stableKey })
+
+        // La pantalla principal en Vista Previa limita a 15 elementos mientras Notas muestra todas las creadas
+        val manyDocs = (1..10).map { idx ->
+            sampleDoc("m-doc-$idx", "Doc $idx", "docx", lastModified = 100L + idx)
+        }
+        val manyNotes = (1..20).map { idx ->
+            Note(id = "m-note-$idx", title = "Nota $idx", body = "Cuerpo $idx", updatedAt = 200L + idx)
+        }
+        val previewUnified = DocumentBrowserListRules.computeUnifiedHomeItems(
+            visibleDocs = manyDocs,
+            allNotes = manyNotes,
+            query = "",
+            filter = DocumentFilter.ALL,
+            folder = null,
+            sort = DocumentSortOrder.MODIFIED_DESC,
+            isGridView = true
+        )
+        assertEquals(15, previewUnified.size)
+
+        val allNotesInModule = NotesDomainRules.computeVisibleNotes(
+            allNotes = manyNotes,
+            section = NoteSection.ACTIVE,
+            activeFolderId = null,
+            activeLabelId = null,
+            query = "",
+            sortOrder = NoteSortOrder.PINNED_FIRST
+        )
+        assertEquals(20, allNotesInModule.size)
     }
 
     private fun sampleDoc(

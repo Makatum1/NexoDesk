@@ -109,8 +109,9 @@ sealed interface ActiveScreen {
 internal object DocumentBrowserListRules {
     /**
      * Filtra, ordena (priorizando apertura/modificación más reciente), evita mostrar copias repetidas
-     * del mismo documento dejando el más reciente primero y limita Vista Previa y Recientes a 10 elementos.
+     * del mismo documento dejando el más reciente primero y limita Vista Previa y Recientes a 15 elementos.
      */
+    const val MAIN_PREVIEW_LIMIT = 15
     fun computeVisibleDocuments(
         allDocs: List<DocumentEntity>,
         query: String,
@@ -196,7 +197,7 @@ internal object DocumentBrowserListRules {
 
         return if (isVistaPrevia || filter == DocumentFilter.RECENT) {
             val pinnedCount = deduplicated.count { it.isPinned }
-            deduplicated.take(maxOf(10, pinnedCount))
+            deduplicated.take(maxOf(MAIN_PREVIEW_LIMIT, pinnedCount))
         } else {
             deduplicated
         }
@@ -246,7 +247,7 @@ internal object DocumentBrowserListRules {
         val isVistaPrevia = filter == DocumentFilter.ALL && isGridView && query.isBlank()
         return if (isVistaPrevia || filter == DocumentFilter.RECENT) {
             val pinnedCount = sorted.count { it.isPinned }
-            sorted.take(maxOf(10, pinnedCount))
+            sorted.take(maxOf(MAIN_PREVIEW_LIMIT, pinnedCount))
         } else {
             sorted
         }

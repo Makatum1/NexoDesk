@@ -283,7 +283,7 @@ class PdfEditAndPreviewRulesTest {
     }
 
     @Test
-    fun `vista previa caps to 10 items deduplicates repeats and places most recently opened first`() {
+    fun `vista previa caps to 15 items deduplicates repeats and places most recently opened first`() {
         val docs = mutableListOf<DocumentEntity>()
         // 7 copias repetidas del mismo documento con distintos IDs y fechas
         for (i in 1..7) {
@@ -295,8 +295,8 @@ class PdfEditAndPreviewRulesTest {
                 lastOpenedAt = if (i == 7) 9_999L else 0L
             )
         }
-        // Otros 12 documentos distintos
-        for (k in 1..12) {
+        // Otros 18 documentos distintos
+        for (k in 1..18) {
             docs += sampleDoc(
                 id = "other-$k",
                 title = "Documento $k",
@@ -315,7 +315,7 @@ class PdfEditAndPreviewRulesTest {
             isGridView = true
         )
 
-        assertEquals(10, vistaPrevia.size)
+        assertEquals(15, vistaPrevia.size)
         assertEquals(1, vistaPrevia.count { it.title == "Factura Proveedor" && it.formatExtension == "pdf" })
         assertEquals("dup-7", vistaPrevia.first().id)
 
@@ -331,7 +331,7 @@ class PdfEditAndPreviewRulesTest {
             sort = DocumentSortOrder.MODIFIED_DESC,
             isGridView = true
         )
-        assertEquals(10, afterOpenPreview.size)
+        assertEquals(15, afterOpenPreview.size)
         assertEquals("other-1", afterOpenPreview.first().id)
 
         val recent = DocumentBrowserListRules.computeVisibleDocuments(
@@ -342,7 +342,7 @@ class PdfEditAndPreviewRulesTest {
             sort = DocumentSortOrder.MODIFIED_DESC,
             isGridView = false
         )
-        assertEquals(10, recent.size)
+        assertEquals(15, recent.size)
         assertEquals("other-1", recent.first().id)
         assertEquals(1, recent.count { it.title == "Factura Proveedor" && it.formatExtension == "pdf" })
     }
