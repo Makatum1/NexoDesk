@@ -299,10 +299,9 @@ fun NoteEditorScreen(
                 onBack = { handleBackAction() },
                 onSaveClick = { commitSave(silent = false) },
                 onTogglePin = {
-                    val next = !draftPinned
-                    draftPinned = next
-                    onSave(buildCurrentDraft(), true)
-                    onTogglePin(note.copy(isPinned = draftPinned))
+                    val snapshot = buildCurrentDraft()
+                    draftPinned = !snapshot.isPinned
+                    onTogglePin(snapshot)
                     isDirty = false
                 },
                 onShareClick = {
@@ -310,10 +309,10 @@ fun NoteEditorScreen(
                     showShareDialog = true
                 },
                 onToggleArchive = {
+                    val snapshot = buildCurrentDraft()
                     val nextArch = !draftArchived
                     draftArchived = nextArch
-                    onSave(buildCurrentDraft(), true)
-                    onToggleArchive(note.copy(isArchived = nextArch), nextArch)
+                    onToggleArchive(snapshot, nextArch)
                     isDirty = false
                     onBack()
                 }

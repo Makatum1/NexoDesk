@@ -490,13 +490,17 @@ private fun NotesMainContent(
                 onSelectFolder = onSelectFolder,
                 onCreateFolderClick = onOpenFolderCreate
             )
-            if (uiState.childFoldersOfActive.isNotEmpty()) {
+            if (uiState.searchQuery.isBlank() && uiState.activeLabelId == null) {
                 NotesSubfoldersCarousel(
+                    isAtRoot = uiState.activeFolderId == null,
+                    archivedCount = uiState.archivedCount,
                     folders = uiState.childFoldersOfActive,
                     noteCountsByFolder = uiState.noteCountsByFolder,
+                    onOpenArchived = { onSelectSection(NoteSection.ARCHIVED) },
                     onOpenFolder = { onSelectFolder(it.id) },
                     onRenameFolder = onRenameFolder,
-                    onDeleteFolder = onRequestDeleteFolder
+                    onDeleteFolder = onRequestDeleteFolder,
+                    onCreateFolder = onOpenFolderCreate
                 )
             }
         }
@@ -526,19 +530,30 @@ private fun NotesMainContent(
 
 @Composable
 private fun NotesSubfoldersCarousel(
+    isAtRoot: Boolean,
+    archivedCount: Int,
     folders: List<NoteFolder>,
     noteCountsByFolder: Map<String, Int>,
+    onOpenArchived: () -> Unit,
     onOpenFolder: (NoteFolder) -> Unit,
     onRenameFolder: (NoteFolder) -> Unit,
-    onDeleteFolder: (NoteFolder) -> Unit
+    onDeleteFolder: (NoteFolder) -> Unit,
+    onCreateFolder: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 14.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
+        if (isAtRoot) {
+            FixedArchivedNoteFolderCard(
+                archivedCount = archivedCount,
+                onOpen = onOpenArchived
+            )
+        }
         folders.forEach { folder ->
             NoteFolderCard(
                 folder = folder,
@@ -548,6 +563,10 @@ private fun NotesSubfoldersCarousel(
                 onDelete = { onDeleteFolder(folder) }
             )
         }
+        CreateNoteFolderTile(
+            label = if (isAtRoot) "Nueva carpeta" else "Nueva subcarpeta",
+            onClick = onCreateFolder
+        )
     }
 }
 

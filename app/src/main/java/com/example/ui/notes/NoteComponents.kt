@@ -468,6 +468,74 @@ private fun BreadcrumbItem(
 }
 
 @Composable
+fun FixedArchivedNoteFolderCard(
+    archivedCount: Int,
+    onOpen: () -> Unit
+) {
+    Surface(
+        onClick = onOpen,
+        shape = RoundedCornerShape(12.dp),
+        color = NexoOrange.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, NexoOrange.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .width(172.dp)
+            .testTag("fixed_archived_folder_card")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Filled.Archive, null, tint = NexoOrange, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = NotesDomainRules.ARCHIVED_FOLDER_LABEL,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (archivedCount == 1) "Carpeta fija • 1 nota" else "Carpeta fija • $archivedCount notas",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun CreateNoteFolderTile(
+    label: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.testTag("notes_carousel_new_folder_tile")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(Icons.Filled.CreateNewFolder, null, tint = NexoOrange, modifier = Modifier.size(20.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = NexoOrange,
+                fontWeight = FontWeight.Medium
+            )
+        }
+    }
+}
+
+@Composable
 fun NoteFolderCard(
     folder: NoteFolder,
     notesCount: Int,

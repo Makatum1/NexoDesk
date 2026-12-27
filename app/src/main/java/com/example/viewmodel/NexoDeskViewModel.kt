@@ -939,11 +939,13 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
 
     fun navigateBackFromNotes() {
         val currentFolder = _notesFolderId.value
-        if (currentFolder != null && _notesSection.value == NoteSection.ACTIVE) {
-            val parentId = notesState.value.folders.firstOrNull { it.id == currentFolder }?.parentId
-            _notesFolderId.value = parentId
-        } else {
-            _activeScreen.value = ActiveScreen.Browser
+        when {
+            _notesSection.value != NoteSection.ACTIVE -> _notesSection.value = NoteSection.ACTIVE
+            currentFolder != null -> {
+                val parentId = notesState.value.folders.firstOrNull { it.id == currentFolder }?.parentId
+                _notesFolderId.value = parentId
+            }
+            else -> _activeScreen.value = ActiveScreen.Browser
         }
     }
 
@@ -1989,15 +1991,29 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
     fun toggleNotePin(note: Note) {
         viewModelScope.launch {
             val newPinned = !note.isPinned
-            notesRepository.togglePin(note.id, newPinned)
-            _snackbarMessage.value = if (newPinned) "Nota anclada arriba" else "Nota desanclada"
+            notesRepository.saveNote(note.copy(isPinned = newPinned))
+                .onSuccess {
+                    _snackbarMessage.value = if (newPinned) "Nota anclada arriba" else "Nota desanclada"
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = "No se pudo actualizar la nota: ${err.localizedMessage}"
+                }
         }
     }
 
     fun setNoteArchived(note: Note, archived: Boolean) {
         viewModelScope.launch {
-            notesRepository.setArchived(note.id, archived)
-            _snackbarMessage.value = if (archived) "Nota archivada en «Archivadas»" else "Nota restaurada de «Archivadas»"
+            val updated = note.copy(
+                isArchived = archived,
+                isPinned = if (archived) false else note.isPinned
+            )
+            notesRepository.saveNote(updated)
+                .onSuccess {
+                    _snackbarMessage.value = if (archived) "Nota archivada en «Archivadas»" else "Nota restaurada de «Archivadas»"
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = "No se pudo archivar la nota: ${err.localizedMessage}"
+                }
         }
     }
 
