@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import android.net.Uri
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.DocumentEntity
@@ -11,6 +12,7 @@ import com.example.model.notes.NoteChecklistItem
 import com.example.model.notes.NoteColor
 import com.example.model.notes.NoteDrawingPoint
 import com.example.model.notes.NoteDrawingStroke
+import com.example.model.notes.NoteExternalFormat
 import com.example.model.notes.NoteFolder
 import com.example.model.notes.NoteSection
 import com.example.model.notes.NoteSortOrder
@@ -290,6 +292,140 @@ class NotesModuleTest {
             sortOrder = NoteSortOrder.PINNED_FIRST
         )
         assertEquals(20, allNotesInModule.size)
+    }
+
+    @Test
+    fun `drag drop resolution respects pinned and unpinned zones and reorders freely`() {
+        val items = listOf(
+            BrowserHomeItem.FileItem(sampleDoc("p1", "Anclado 1", "pdf", 100L, isPinned = true)),
+            BrowserHomeItem.NoteItem(Note(id = "np1", title = "Anclada 2", isPinned = true)),
+            BrowserHomeItem.FileItem(sampleDoc("u1", "Libre 1", "docx", 200L, isPinned = false)),
+            BrowserHomeItem.NoteItem(Note(id = "nu1", title = "Libre 2", isPinned = false)),
+            BrowserHomeItem.FileItem(sampleDoc("u2", "Libre 3", "xlsx", 300L, isPinned = false))
+        )
+        val slots = items.indices.map { i ->
+            val col = i % 3
+            val row = i / 3
+            DocumentBrowserListRules.VisibleSlotBounds(
+                index = i,
+                left = col * 100f,
+                top = row * 120f,
+                right = (col + 1) * 100f,
+                bottom = (row + 1) * 120f
+            )
+        }
+
+        // Arrastrar Libre 3 (índice 4) sobre Libre 1 (índice 2) lo mueve a posición 2 sin cruzar zona
+        val validDrop = DocumentBrowserListRules.resolveDropTarget(
+            items = items,
+            startIndex = 4,
+            dragCenterX = 250f,
+            dragCenterY = 60f,
+            visibleSlots = slots
+        )
+        assertEquals(2, validDrop.targetIndex)
+        assertFalse(validDrop.crossedPinnedBoundary)
+
+        val reorderedKeys = DocumentBrowserListRules.reorderKeysMovingIndex(
+            keys = items.map { it.stableKey },
+            fromIndex = 4,
+            toIndex = validDrop.targetIndex
+        )
+        assertEquals(listOf("doc:p1", "note:np1", "doc:u2", "doc:u1", "note:nu1"), reorderedKeys)
+
+        // Intentar arrastrar un elemento sin anclar (índice 4) hacia arriba de Anclado 1 (índice 0)
+        val clampedDrop = DocumentBrowserListRules.resolveDropTarget(
+            items = items,
+            startIndex = 4,
+            dragCenterX = 50f,
+            dragCenterY = 50f,
+            visibleSlots = slots
+        )
+        assertEquals(2, clampedDrop.targetIndex)
+        assertTrue(clampedDrop.crossedPinnedBoundary)
+
+        // Arrastrar un anclado (índice 0) sobre la zona sin anclar queda limitado al último anclado (índice 1)
+        val pinnedDrop = DocumentBrowserListRules.resolveDropTarget(
+            items = items,
+            startIndex = 0,
+            dragCenterX = 150f,
+            dragCenterY = 180f,
+            visibleSlots = slots
+        )
+        assertEquals(1, pinnedDrop.targetIndex)
+        assertTrue(pinnedDrop.crossedPinnedBoundary)
+    }
+
+    @Test
+    fun `notes external disk formats persist cleanly sync md txt png and clear link on duplicate`() = runTest {
+        assertEquals(NoteExternalFormat.MD, NoteType.TEXT.defaultExternalFormat())
+        assertEquals(NoteExternalFormat.MD, NoteType.CHECKLIST.defaultExternalFormat())
+        assertEquals(NoteExternalFormat.MD, NoteType.VOICE.defaultExternalFormat())
+        assertEquals(NoteExternalFormat.PNG, NoteType.DRAWING.defaultExternalFormat())
+        assertEquals(NoteExternalFormat.PNG, NoteType.IMAGE.defaultExternalFormat())
+
+        val suggestedDoc = NotesDomainRules.buildSuggestedExternalFileName(NoteType.TEXT, "Apuntes Clase", NoteExternalFormat.MD)
+        assertEquals("Apuntes Clase.md", suggestedDoc)
+        val suggestedDraw = NotesDomainRules.buildSuggestedExternalFileName(NoteType.DRAWING, "", NoteExternalFormat.PNG, 1_798_405_200_000L)
+        assertTrue(suggestedDraw.startsWith("Dibujo_") && suggestedDraw.endsWith(".png"))
+
+        val db = Room.inMemoryDatabaseBuilder(context, NexoDeskDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = NotesRepository(context, db.notesDao())
+            val outMdFile = File(tempFolder.root, "nota_disco.md")
+            val outPngFile = File(tempFolder.root, "dibujo_disco.png")
+
+            val mdNote = repo.createQuickNote(
+                title = "Compra",
+                body = "Supermercado",
+                checklistItems = listOf(NoteChecklistItem(text = "Pan", isChecked = true)),
+                noteType = NoteType.CHECKLIST,
+                externalUri = Uri.fromFile(outMdFile).toString(),
+                externalFormat = "md",
+                externalDisplayName = outMdFile.name
+            ).getOrThrow()
+
+            val syncedName = repo.syncNoteToExternalUri(mdNote, NotesDomainRules.ROOT_FOLDER_LABEL).getOrThrow()
+            assertEquals("nota_disco.md", syncedName)
+            val diskText = outMdFile.readText(Charsets.UTF_8)
+            assertTrue(diskText.contains("# Compra"))
+            assertTrue(diskText.contains("- [x] Pan"))
+
+            val reloaded = repo.getNoteById(mdNote.id)!!
+            assertEquals(Uri.fromFile(outMdFile).toString(), reloaded.externalUri)
+            assertEquals("md", reloaded.externalFormat)
+
+            // Al duplicar NO debe heredar la URI externa para no sobrescribir el archivo original
+            val copy = repo.duplicateNote(reloaded).getOrThrow()
+            assertNull(copy.externalUri)
+            assertNull(copy.externalDisplayName)
+
+            val drawNote = repo.createQuickNote(
+                title = "Boceto",
+                noteType = NoteType.DRAWING,
+                drawingStrokes = listOf(
+                    NoteDrawingStroke(
+                        colorArgb = android.graphics.Color.RED,
+                        strokeWidthPx = 8f,
+                        points = listOf(NoteDrawingPoint(0.2f, 0.2f), NoteDrawingPoint(0.8f, 0.8f))
+                    )
+                ),
+                externalUri = Uri.fromFile(outPngFile).toString(),
+                externalFormat = "png",
+                externalDisplayName = outPngFile.name
+            ).getOrThrow()
+            repo.syncNoteToExternalUri(drawNote, NotesDomainRules.ROOT_FOLDER_LABEL).getOrThrow()
+            assertTrue(outPngFile.exists() && outPngFile.length() > 100L)
+            val header = outPngFile.inputStream().use { ins -> ByteArray(4).also { ins.read(it) } }
+            assertEquals(0x89.toByte(), header[0])
+            assertEquals('P'.code.toByte(), header[1])
+            assertEquals('N'.code.toByte(), header[2])
+            assertEquals('G'.code.toByte(), header[3])
+        } finally {
+            db.close()
+        }
     }
 
     private fun sampleDoc(

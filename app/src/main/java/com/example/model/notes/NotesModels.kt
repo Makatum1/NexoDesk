@@ -1,6 +1,9 @@
 package com.example.model.notes
 
 import com.example.engine.PdfSearchEngine
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -37,12 +40,47 @@ enum class NoteColor(
     }
 }
 
+enum class NoteExternalFormat(
+    val extension: String,
+    val mimeType: String,
+    val shortLabel: String
+) {
+    MD("md", "text/markdown", "Markdown (.md)"),
+    TXT("txt", "text/plain", "Texto (.txt)"),
+    PNG("png", "image/png", "Imagen (.png)");
+
+    companion object {
+        fun fromExtension(raw: String?): NoteExternalFormat {
+            val normalized = raw?.trim()?.lowercase()?.removePrefix(".")
+            return entries.firstOrNull { it.extension == normalized } ?: MD
+        }
+    }
+}
+
 enum class NoteType(val spanishLabel: String) {
     TEXT("Nota de texto"),
     CHECKLIST("Lista de casillas"),
     DRAWING("Dibujo"),
     IMAGE("Imagen"),
     VOICE("Nota de voz");
+
+    fun defaultExternalFormat(): NoteExternalFormat = when (this) {
+        TEXT, CHECKLIST, VOICE -> NoteExternalFormat.MD
+        DRAWING, IMAGE -> NoteExternalFormat.PNG
+    }
+
+    fun supportedExternalFormats(): List<NoteExternalFormat> = when (this) {
+        TEXT, CHECKLIST, VOICE -> listOf(NoteExternalFormat.MD, NoteExternalFormat.TXT)
+        DRAWING, IMAGE -> listOf(NoteExternalFormat.PNG, NoteExternalFormat.MD, NoteExternalFormat.TXT)
+    }
+
+    fun suggestedFilePrefix(): String = when (this) {
+        TEXT -> "Nota"
+        CHECKLIST -> "Lista"
+        DRAWING -> "Dibujo"
+        IMAGE -> "Imagen"
+        VOICE -> "Nota_de_voz"
+    }
 
     companion object {
         fun fromName(raw: String?): NoteType {
@@ -94,6 +132,9 @@ data class Note(
     val folderId: String? = null,
     val attachmentPath: String? = null,
     val drawingStrokes: List<NoteDrawingStroke> = emptyList(),
+    val externalUri: String? = null,
+    val externalFormat: String? = null,
+    val externalDisplayName: String? = null,
     val isPinned: Boolean = false,
     val isArchived: Boolean = false,
     val isTrashed: Boolean = false,
@@ -102,6 +143,7 @@ data class Note(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = createdAt
 ) {
+    fun hasExternalLink(): Boolean = !externalUri.isNullOrBlank()
     fun effectiveTitle(): String {
         val clean = title.trim()
         if (clean.isNotEmpty()) return clean
@@ -304,5 +346,23 @@ object NotesDomainRules {
         return note.checklistItems.any { item ->
             PdfSearchEngine.foldForTextMatch(item.text).contains(foldedQuery)
         }
+    }
+
+    fun buildSuggestedExternalFileName(
+        noteType: NoteType,
+        rawTitle: String,
+        format: NoteExternalFormat,
+        nowMillis: Long = System.currentTimeMillis()
+    ): String {
+        val base = rawTitle.trim()
+            .ifBlank {
+                val stamp = SimpleDateFormat("ddMMyy_HHmm", Locale.forLanguageTag("es-ES")).format(Date(nowMillis))
+                "${noteType.suggestedFilePrefix()}_$stamp"
+            }
+            .replace(Regex("[^A-Za-z0-9áéíóúÁÉÍÓÚñÑüÜ _-]"), "_")
+            .trim()
+            .ifBlank { noteType.suggestedFilePrefix() }
+        val suffix = ".${format.extension}"
+        return if (base.lowercase().endsWith(suffix)) base else "$base$suffix"
     }
 }

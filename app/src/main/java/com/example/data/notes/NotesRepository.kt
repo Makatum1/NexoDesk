@@ -1,16 +1,20 @@
 package com.example.data.notes
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.net.Uri
+import android.provider.OpenableColumns
+import com.example.model.EsFormat
 import com.example.model.notes.Note
 import com.example.model.notes.NoteChecklistItem
 import com.example.model.notes.NoteColor
 import com.example.model.notes.NoteDrawingPoint
 import com.example.model.notes.NoteDrawingStroke
+import com.example.model.notes.NoteExternalFormat
 import com.example.model.notes.NoteFolder
 import com.example.model.notes.NoteLabel
 import com.example.model.notes.NoteType
@@ -23,6 +27,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.OutputStream
 import java.util.UUID
 
 class NotesRepository(
@@ -74,7 +79,10 @@ class NotesRepository(
         folderId: String? = null,
         labelIds: List<String> = emptyList(),
         attachmentPath: String? = null,
-        drawingStrokes: List<NoteDrawingStroke> = emptyList()
+        drawingStrokes: List<NoteDrawingStroke> = emptyList(),
+        externalUri: String? = null,
+        externalFormat: String? = null,
+        externalDisplayName: String? = null
     ): Result<Note> = withContext(Dispatchers.IO) {
         runCatching {
             val now = System.currentTimeMillis()
@@ -90,6 +98,9 @@ class NotesRepository(
                 folderId = folderId,
                 attachmentPath = attachmentPath,
                 drawingStrokes = drawingStrokes,
+                externalUri = externalUri,
+                externalFormat = externalFormat,
+                externalDisplayName = externalDisplayName,
                 isPinned = false,
                 isArchived = false,
                 isTrashed = false,
@@ -118,6 +129,9 @@ class NotesRepository(
                 id = UUID.randomUUID().toString(),
                 title = if (note.title.isBlank()) "Copia de nota" else "${note.title} (copia)",
                 attachmentPath = copiedAttachment,
+                externalUri = null,
+                externalFormat = null,
+                externalDisplayName = null,
                 isPinned = false,
                 isTrashed = false,
                 trashedAt = null,
@@ -270,44 +284,104 @@ class NotesRepository(
             val file = existingPath?.let { File(it) }
                 ?: File(notesMediaDir, "draw_${UUID.randomUUID().toString().take(8)}.png")
             file.parentFile?.mkdirs()
-            val width = 960
-            val height = 720
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            try {
-                val canvas = Canvas(bitmap)
-                canvas.drawColor(android.graphics.Color.WHITE)
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeCap = Paint.Cap.ROUND
-                    strokeJoin = Paint.Join.ROUND
-                }
-                strokes.forEach { stroke ->
-                    if (stroke.points.isEmpty()) return@forEach
-                    paint.color = stroke.colorArgb
-                    paint.strokeWidth = (stroke.strokeWidthPx * 2.2f).coerceIn(3f, 28f)
-                    if (stroke.points.size == 1) {
-                        val p = stroke.points.first()
-                        canvas.drawPoint(p.x * width, p.y * height, paint)
-                    } else {
-                        val path = Path()
-                        val first = stroke.points.first()
-                        path.moveTo(first.x * width, first.y * height)
-                        for (i in 1 until stroke.points.size) {
-                            val pt = stroke.points[i]
-                            path.lineTo(pt.x * width, pt.y * height)
-                        }
-                        canvas.drawPath(path, paint)
-                    }
-                }
-                FileOutputStream(file).use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.PNG, 92, out)
-                }
-            } finally {
-                bitmap.recycle()
+            FileOutputStream(file).use { out ->
+                renderDrawingBitmapToStream(strokes, out)
             }
             file.absolutePath
         }
     }
+
+    private fun renderDrawingBitmapToStream(strokes: List<NoteDrawingStroke>, out: OutputStream) {
+        val width = 960
+        val height = 720
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bitmap)
+            canvas.drawColor(android.graphics.Color.WHITE)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+            }
+            strokes.forEach { stroke ->
+                if (stroke.points.isEmpty()) return@forEach
+                paint.color = stroke.colorArgb
+                paint.strokeWidth = (stroke.strokeWidthPx * 2.2f).coerceIn(3f, 28f)
+                if (stroke.points.size == 1) {
+                    val p = stroke.points.first()
+                    canvas.drawPoint(p.x * width, p.y * height, paint)
+                } else {
+                    val path = Path()
+                    val first = stroke.points.first()
+                    path.moveTo(first.x * width, first.y * height)
+                    for (i in 1 until stroke.points.size) {
+                        val pt = stroke.points[i]
+                        path.lineTo(pt.x * width, pt.y * height)
+                    }
+                    canvas.drawPath(path, paint)
+                }
+            }
+            bitmap.compress(Bitmap.CompressFormat.PNG, 92, out)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    fun persistUriPermission(uri: Uri) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+    }
+
+    fun resolveUriDisplayName(uri: Uri): String? {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) return cursor.getString(idx)?.takeIf { it.isNotBlank() }
+                    }
+                }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+    }
+
+    private fun openWritableUriStream(uri: Uri): OutputStream {
+        return runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+            ?: context.contentResolver.openOutputStream(uri, "w")
+            ?: throw IllegalStateException("No se obtuvo permiso de escritura sobre el archivo seleccionado.")
+    }
+
+    suspend fun syncNoteToExternalUri(note: Note, folderPath: String): Result<String?> =
+        withContext(Dispatchers.IO) {
+            val rawUri = note.externalUri
+            if (rawUri.isNullOrBlank()) return@withContext Result.success(null)
+            runCatching {
+                val uri = Uri.parse(rawUri)
+                val targetFormat = NoteExternalFormat.fromExtension(note.externalFormat)
+                openWritableUriStream(uri).use { out ->
+                    if (targetFormat == NoteExternalFormat.PNG) {
+                        val att = note.attachmentPath?.let { File(it) }?.takeIf { it.exists() }
+                        if (att != null) {
+                            att.inputStream().use { it.copyTo(out) }
+                        } else {
+                            renderDrawingBitmapToStream(note.drawingStrokes, out)
+                        }
+                    } else {
+                        val text = buildNoteExportText(
+                            note = note,
+                            folderPath = folderPath,
+                            asMarkdown = targetFormat == NoteExternalFormat.MD
+                        )
+                        out.write(text.toByteArray(Charsets.UTF_8))
+                    }
+                }
+                note.externalDisplayName ?: resolveUriDisplayName(uri) ?: "archivo.${targetFormat.extension}"
+            }
+        }
 
     suspend fun exportNoteShareFile(
         note: Note,
@@ -320,34 +394,51 @@ class NotesRepository(
             .trim()
             .ifBlank { "nota_nexodesk" }
         val file = File(notesExportDir, "${cleanBase}_${note.id.take(6)}.$ext")
-        val content = buildString {
-            if (asMarkdown) {
-                append("# ").append(note.effectiveTitle()).append("\n\n")
-                if (note.body.isNotBlank()) append(note.body.trim()).append("\n\n")
-                if (note.checklistItems.isNotEmpty()) {
-                    note.checklistItems.forEach { item ->
-                        val box = if (item.isChecked) "[x]" else "[ ]"
-                        append("- ").append(box).append(' ').append(item.text).append('\n')
-                    }
-                    append('\n')
-                }
-                append("---\nCarpeta: ").append(folderPath)
-            } else {
-                append(note.effectiveTitle()).append("\n")
-                append("=".repeat(note.effectiveTitle().length.coerceIn(6, 40))).append("\n\n")
-                if (note.body.isNotBlank()) append(note.body.trim()).append("\n\n")
-                if (note.checklistItems.isNotEmpty()) {
-                    note.checklistItems.forEach { item ->
-                        val box = if (item.isChecked) "[✓]" else "[ ]"
-                        append(box).append(' ').append(item.text).append('\n')
-                    }
-                    append('\n')
-                }
-                append("Carpeta: ").append(folderPath)
-            }
-        }
-        file.writeText(content, Charsets.UTF_8)
+        file.writeText(buildNoteExportText(note, folderPath, asMarkdown), Charsets.UTF_8)
         file
+    }
+
+    private fun buildNoteExportText(
+        note: Note,
+        folderPath: String,
+        asMarkdown: Boolean
+    ): String = buildString {
+        val titleLine = if (note.title.isNotBlank()) note.title.trim() else note.effectiveTitle()
+        if (asMarkdown) {
+            append("# ").append(titleLine).append("\n\n")
+            if (note.body.isNotBlank()) append(note.body.trim()).append("\n\n")
+            if (note.checklistItems.isNotEmpty()) {
+                note.checklistItems.forEach { item ->
+                    val box = if (item.isChecked) "[x]" else "[ ]"
+                    append("- ").append(box).append(' ').append(item.text).append('\n')
+                }
+                append('\n')
+            }
+            if (!note.attachmentPath.isNullOrBlank()) {
+                append("Adjunto: ").append(File(note.attachmentPath).name).append("\n\n")
+            }
+            append("---\n")
+            append("Tipo: ").append(note.noteType.spanishLabel).append('\n')
+            append("Carpeta: ").append(folderPath).append('\n')
+            append("Actualizado: ").append(EsFormat.formatShortDateTime(note.updatedAt))
+        } else {
+            append(titleLine).append("\n")
+            append("=".repeat(titleLine.length.coerceIn(6, 40))).append("\n\n")
+            if (note.body.isNotBlank()) append(note.body.trim()).append("\n\n")
+            if (note.checklistItems.isNotEmpty()) {
+                note.checklistItems.forEach { item ->
+                    val box = if (item.isChecked) "[✓]" else "[ ]"
+                    append(box).append(' ').append(item.text).append('\n')
+                }
+                append('\n')
+            }
+            if (!note.attachmentPath.isNullOrBlank()) {
+                append("Adjunto: ").append(File(note.attachmentPath).name).append("\n\n")
+            }
+            append("Tipo: ").append(note.noteType.spanishLabel).append('\n')
+            append("Carpeta: ").append(folderPath).append('\n')
+            append("Actualizado: ").append(EsFormat.formatShortDateTime(note.updatedAt))
+        }
     }
 
     // ==================== MAPPERS & JSON ====================
@@ -363,6 +454,9 @@ class NotesRepository(
         folderId = folderId,
         attachmentPath = attachmentPath,
         drawingStrokes = decodeDrawingStrokes(drawingStrokesJson),
+        externalUri = externalUri,
+        externalFormat = externalFormat,
+        externalDisplayName = externalDisplayName,
         isPinned = isPinned,
         isArchived = isArchived,
         isTrashed = isTrashed,
@@ -383,6 +477,9 @@ class NotesRepository(
         folderId = folderId,
         attachmentPath = attachmentPath,
         drawingStrokesJson = encodeDrawingStrokes(drawingStrokes),
+        externalUri = externalUri,
+        externalFormat = externalFormat,
+        externalDisplayName = externalDisplayName,
         isPinned = isPinned,
         isArchived = isArchived,
         isTrashed = isTrashed,

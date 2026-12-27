@@ -60,11 +60,13 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.example.model.notes.Note
 import com.example.model.notes.NoteColor
+import com.example.model.notes.NoteExternalFormat
 import com.example.model.notes.NoteFolder
 import com.example.model.notes.NoteSection
 import com.example.model.notes.NoteSortOrder
 import com.example.model.notes.NoteType
 import com.example.model.notes.NotesDomainRules
+import com.example.ui.components.DynamicMimeCreateDocumentContract
 import com.example.ui.theme.NexoOrange
 import com.example.viewmodel.NotesUiState
 import java.io.File
@@ -81,8 +83,8 @@ fun NotesScreen(
     onSortChange: (NoteSortOrder) -> Unit,
     onToggleGridView: () -> Unit,
     onOpenNote: (Note) -> Unit,
-    onCreateNote: (NoteType, String?) -> Unit,
-    onCreateImageNoteFromUri: (Uri, String?) -> Unit,
+    onCreateNote: (NoteType, String?, Uri?, NoteExternalFormat?) -> Unit,
+    onCreateImageNoteFromUri: (Uri, String?, Uri?, NoteExternalFormat?) -> Unit,
     allocateCameraTempFile: () -> File,
     onTogglePin: (Note) -> Unit,
     onChangeColor: (Note, NoteColor) -> Unit,
@@ -110,7 +112,9 @@ fun NotesScreen(
     var fabExpanded by remember { mutableStateOf(false) }
 
     var pendingCreateType by remember { mutableStateOf<NoteType?>(null) }
+    var pendingExternalCreate by remember { mutableStateOf<Triple<NoteType, String?, NoteExternalFormat>?>(null) }
     var pendingImageTargetFolderId by remember { mutableStateOf<String?>(null) }
+    var pendingImageExternalTarget by remember { mutableStateOf<Pair<Uri, NoteExternalFormat>?>(null) }
     var showImageSourceDialog by remember { mutableStateOf(false) }
     var pendingCameraTempFile by remember { mutableStateOf<File?>(null) }
 
@@ -129,8 +133,10 @@ fun NotesScreen(
     val galleryPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
+        val extTarget = pendingImageExternalTarget
+        pendingImageExternalTarget = null
         if (uri != null) {
-            onCreateImageNoteFromUri(uri, pendingImageTargetFolderId)
+            onCreateImageNoteFromUri(uri, pendingImageTargetFolderId, extTarget?.first, extTarget?.second)
         }
     }
 
@@ -139,8 +145,30 @@ fun NotesScreen(
     ) { success ->
         val file = pendingCameraTempFile
         pendingCameraTempFile = null
+        val extTarget = pendingImageExternalTarget
+        pendingImageExternalTarget = null
         if (success && file != null && file.exists() && file.length() > 0L) {
-            onCreateImageNoteFromUri(Uri.fromFile(file), pendingImageTargetFolderId)
+            onCreateImageNoteFromUri(Uri.fromFile(file), pendingImageTargetFolderId, extTarget?.first, extTarget?.second)
+        }
+    }
+
+    val createExternalNoteLauncher = rememberLauncherForActivityResult(
+        contract = DynamicMimeCreateDocumentContract()
+    ) { pickedUri ->
+        val pending = pendingExternalCreate
+        pendingExternalCreate = null
+        if (pending == null) return@rememberLauncherForActivityResult
+        if (pickedUri == null) {
+            onShowMessage("Selección en Archivos cancelada")
+            return@rememberLauncherForActivityResult
+        }
+        val (noteType, folderId, chosenFormat) = pending
+        if (noteType == NoteType.IMAGE) {
+            pendingImageTargetFolderId = folderId
+            pendingImageExternalTarget = pickedUri to chosenFormat
+            showImageSourceDialog = true
+        } else {
+            onCreateNote(noteType, folderId, pickedUri, chosenFormat)
         }
     }
 
@@ -255,19 +283,31 @@ fun NotesScreen(
     pendingCreateType?.let { chosenType ->
         NoteFolderPickerDialog(
             title = "Guardar «${chosenType.spanishLabel}» en…",
-            subtitle = "Elige una carpeta o déjalo en la raíz de notas.",
-            confirmLabel = "Crear aquí",
+            subtitle = "Elige una carpeta de NexoDesk o guárdala en tu almacenamiento con la app de Archivos.",
+            confirmLabel = "Crear en NexoDesk",
             folders = uiState.folders,
             initialSelectedFolderId = uiState.activeFolderId,
+            externalSaveNoteType = chosenType,
             onDismiss = { pendingCreateType = null },
             onCreateInlineFolder = { name, parentId -> onCreateFolder(name, parentId) },
+            onPickDeviceStorage = { chosenInternalFolderId, chosenFormat, suggestedName ->
+                pendingCreateType = null
+                pendingExternalCreate = Triple(chosenType, chosenInternalFolderId, chosenFormat)
+                runCatching {
+                    createExternalNoteLauncher.launch(chosenFormat.mimeType to suggestedName)
+                }.onFailure {
+                    pendingExternalCreate = null
+                    onShowMessage("No se pudo abrir la aplicación de Archivos en este dispositivo.")
+                }
+            },
             onConfirm = { chosenFolderId ->
                 pendingCreateType = null
                 if (chosenType == NoteType.IMAGE) {
                     pendingImageTargetFolderId = chosenFolderId
+                    pendingImageExternalTarget = null
                     showImageSourceDialog = true
                 } else {
-                    onCreateNote(chosenType, chosenFolderId)
+                    onCreateNote(chosenType, chosenFolderId, null, null)
                 }
             }
         )
@@ -275,7 +315,10 @@ fun NotesScreen(
 
     if (showImageSourceDialog) {
         NoteImageSourceDialog(
-            onDismiss = { showImageSourceDialog = false },
+            onDismiss = {
+                showImageSourceDialog = false
+                pendingImageExternalTarget = null
+            },
             onPickFromCamera = {
                 showImageSourceDialog = false
                 runCatching {
@@ -487,8 +530,7 @@ private fun NotesMainContent(
         if (uiState.section == NoteSection.ACTIVE) {
             NotesFolderBreadcrumbRow(
                 breadcrumb = uiState.breadcrumb,
-                onSelectFolder = onSelectFolder,
-                onCreateFolderClick = onOpenFolderCreate
+                onSelectFolder = onSelectFolder
             )
             if (uiState.searchQuery.isBlank() && uiState.activeLabelId == null) {
                 NotesSubfoldersCarousel(

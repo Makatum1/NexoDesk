@@ -13,7 +13,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,7 +37,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -113,27 +116,38 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -172,9 +186,11 @@ import com.example.ui.theme.ScannerTeal
 import com.example.ui.theme.WriterBlue
 import com.example.viewmodel.BrowserHomeItem
 import com.example.viewmodel.BrowserUiState
+import com.example.viewmodel.DocumentBrowserListRules
 import com.example.viewmodel.DocumentFilter
 import com.example.viewmodel.DocumentSortOrder
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -224,7 +240,8 @@ fun DocumentBrowserScreen(
     onArchiveNote: (Note, Boolean) -> Unit = { _, _ -> },
     onDuplicateNote: (Note) -> Unit = {},
     onShareNote: (Note, Boolean, Boolean) -> Unit = { _, _, _ -> },
-    onDeleteNoteToTrash: (Note) -> Unit = {}
+    onDeleteNoteToTrash: (Note) -> Unit = {},
+    onPostMessage: (String) -> Unit = {}
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -881,6 +898,7 @@ fun DocumentBrowserScreen(
                             uiState = uiState,
                             isDarkTheme = isDarkTheme,
                             isInVistaPrevia = isInVistaPrevia,
+                            allowDragReorder = uiState.filter != DocumentFilter.TRASH,
                             showReorderControls = uiState.sortOrder == DocumentSortOrder.MANUAL,
                             onOpenDocument = onOpenDocument,
                             onOpenNote = onOpenNote,
@@ -889,6 +907,7 @@ fun DocumentBrowserScreen(
                             onTogglePinNote = onTogglePinNote,
                             onMoveStep = onMoveHomeItemStep,
                             onReorderItems = onReorderHomeItems,
+                            onPostMessage = onPostMessage,
                             onRenameDoc = { renameTarget = it },
                             onDuplicateDoc = onDuplicateDocument,
                             onConvertDoc = { d -> onConvertFormat(d, DocumentFormat.DOCX) },
@@ -916,6 +935,7 @@ fun DocumentBrowserScreen(
                             items = uiState.homeItems,
                             uiState = uiState,
                             isDarkTheme = isDarkTheme,
+                            allowDragReorder = uiState.filter != DocumentFilter.TRASH,
                             showReorderControls = uiState.sortOrder == DocumentSortOrder.MANUAL,
                             onOpenDocument = onOpenDocument,
                             onOpenNote = onOpenNote,
@@ -924,6 +944,7 @@ fun DocumentBrowserScreen(
                             onTogglePinNote = onTogglePinNote,
                             onMoveStep = onMoveHomeItemStep,
                             onReorderItems = onReorderHomeItems,
+                            onPostMessage = onPostMessage,
                             onRenameDoc = { renameTarget = it },
                             onDuplicateDoc = onDuplicateDocument,
                             onConvertDoc = { d -> onConvertFormat(d, DocumentFormat.DOCX) },
@@ -1221,11 +1242,275 @@ private fun BrowserManualOrderBanner() {
         ) {
             Icon(Icons.Filled.DragHandle, null, tint = NexoOrange, modifier = Modifier.size(16.dp))
             Text(
-                text = "Orden manual: arrastra ≡ o usa ↑ ↓ para mover archivos y notas",
+                text = "Orden manual: mantén pulsado y mueve para colocar, o suelta sin mover para ver opciones",
                 style = MaterialTheme.typography.labelMedium,
                 color = NexoOrange
             )
         }
+    }
+}
+
+@Composable
+private fun BrowserDragStatusBanner(
+    targetPositionOneBased: Int,
+    totalCount: Int,
+    crossedPinnedBoundary: Boolean
+) {
+    Surface(
+        color = if (crossedPinnedBoundary) Color(0xFFB45309).copy(alpha = 0.14f) else NexoOrange.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, if (crossedPinnedBoundary) Color(0xFFD97706) else NexoOrange),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                Icons.Filled.DragHandle,
+                null,
+                tint = if (crossedPinnedBoundary) Color(0xFFD97706) else NexoOrange,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = if (crossedPinnedBoundary) {
+                    "Anclados arriba / demás debajo • Posición $targetPositionOneBased de $totalCount"
+                } else {
+                    "Suelta para colocar en la posición $targetPositionOneBased de $totalCount"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (crossedPinnedBoundary) Color(0xFFB45309) else NexoOrange
+            )
+        }
+    }
+}
+
+private fun Modifier.homeHoldOrDragModifier(
+    itemKey: String,
+    dragEnabled: Boolean,
+    haptic: HapticFeedback,
+    viewConfig: ViewConfiguration,
+    onHoldStartVisual: () -> Unit,
+    onHoldEndWithoutDrag: () -> Unit,
+    onDragStart: () -> Unit,
+    onDragMove: (Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit
+): Modifier = pointerInput(itemKey, dragEnabled) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = true)
+        val downPos = down.position
+        val touchSlop = viewConfig.touchSlop
+        var abortedBeforeLongPress = false
+
+        withTimeoutOrNull(viewConfig.longPressTimeoutMillis) {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Main)
+                val change = event.changes.firstOrNull { it.id == down.id }
+                if (change == null || !change.pressed) {
+                    abortedBeforeLongPress = true
+                    break
+                }
+                if ((change.position - downPos).getDistance() > touchSlop) {
+                    abortedBeforeLongPress = true
+                    break
+                }
+            }
+        }
+
+        if (abortedBeforeLongPress) return@awaitEachGesture
+
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        onHoldStartVisual()
+
+        var dragging = false
+        var accumulatedDrag = Offset.Zero
+        var endedCleanly = false
+        try {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id }
+                if (change == null || !change.pressed) {
+                    change?.consume()
+                    endedCleanly = true
+                    if (dragging) onDragEnd() else onHoldEndWithoutDrag()
+                    break
+                }
+                val delta = change.position - change.previousPosition
+                change.consume()
+                accumulatedDrag += delta
+                if (!dragging) {
+                    if (dragEnabled && accumulatedDrag.getDistance() > touchSlop) {
+                        dragging = true
+                        onDragStart()
+                        onDragMove(accumulatedDrag)
+                    }
+                } else if (delta != Offset.Zero) {
+                    onDragMove(delta)
+                }
+            }
+        } finally {
+            if (!endedCleanly) {
+                onDragCancel()
+            }
+        }
+    }
+}
+
+private class BrowserDragController(
+    private val itemsState: State<List<BrowserHomeItem>>,
+    private val onReorderItems: (List<String>) -> Unit,
+    private val onPostMessage: (String) -> Unit
+) {
+    var heldKey by mutableStateOf<String?>(null)
+    var draggedKey by mutableStateOf<String?>(null)
+    var dragStartIndex by mutableIntStateOf(-1)
+    var dragStartSlot by mutableStateOf<DocumentBrowserListRules.VisibleSlotBounds?>(null)
+    var dragOffset by mutableStateOf(Offset.Zero)
+    var targetDropIndex by mutableIntStateOf(-1)
+    var crossedPinnedZone by mutableStateOf(false)
+    val menuTriggers = mutableStateMapOf<String, Long>()
+
+    fun beginDrag(key: String, fallbackIdx: Int, slots: List<DocumentBrowserListRules.VisibleSlotBounds>) {
+        heldKey = null
+        val startIdx = itemsState.value.indexOfFirst { it.stableKey == key }.takeIf { it >= 0 } ?: fallbackIdx
+        draggedKey = key
+        dragStartIndex = startIdx
+        dragStartSlot = slots.firstOrNull { it.index == startIdx }
+        dragOffset = Offset.Zero
+        targetDropIndex = startIdx
+        crossedPinnedZone = false
+    }
+
+    fun updateDrag(delta: Offset, slots: List<DocumentBrowserListRules.VisibleSlotBounds>, horizontalAllowed: Boolean) {
+        dragOffset += if (horizontalAllowed) delta else Offset(0f, delta.y)
+        val slot = dragStartSlot ?: return
+        val res = DocumentBrowserListRules.resolveDropTarget(
+            items = itemsState.value,
+            startIndex = dragStartIndex,
+            dragCenterX = slot.centerX + dragOffset.x,
+            dragCenterY = slot.centerY + dragOffset.y,
+            visibleSlots = slots
+        )
+        targetDropIndex = res.targetIndex
+        crossedPinnedZone = res.crossedPinnedBoundary
+    }
+
+    fun endDrag() {
+        val snapshot = itemsState.value
+        val from = dragStartIndex
+        val to = targetDropIndex
+        val boundaryWarn = crossedPinnedZone
+        reset()
+        if (from in snapshot.indices && to in snapshot.indices && from != to) {
+            val reordered = DocumentBrowserListRules.reorderKeysMovingIndex(
+                keys = snapshot.map { it.stableKey },
+                fromIndex = from,
+                toIndex = to
+            )
+            onReorderItems(reordered)
+            if (boundaryWarn) {
+                onPostMessage("Anclados arriba / demás debajo: colocado en posición ${to + 1}")
+            }
+        } else if (boundaryWarn) {
+            onPostMessage("Los elementos anclados permanecen en su sección superior")
+        }
+    }
+
+    fun triggerMenu(key: String) {
+        heldKey = null
+        menuTriggers[key] = (menuTriggers[key] ?: 0L) + 1L
+    }
+
+    fun reset() {
+        heldKey = null
+        draggedKey = null
+        dragStartIndex = -1
+        dragStartSlot = null
+        dragOffset = Offset.Zero
+        targetDropIndex = -1
+        crossedPinnedZone = false
+    }
+}
+
+@Composable
+private fun rememberBrowserDragController(
+    items: List<BrowserHomeItem>,
+    onReorderItems: (List<String>) -> Unit,
+    onPostMessage: (String) -> Unit
+): BrowserDragController {
+    val itemsState = rememberUpdatedState(items)
+    val reorderState = rememberUpdatedState(onReorderItems)
+    val msgState = rememberUpdatedState(onPostMessage)
+    return remember {
+        BrowserDragController(
+            itemsState = itemsState,
+            onReorderItems = { reorderState.value(it) },
+            onPostMessage = { msgState.value(it) }
+        )
+    }
+}
+
+@Composable
+private fun DraggableHomeItemContainer(
+    itemKey: String,
+    index: Int,
+    itemCount: Int,
+    dragEnabled: Boolean,
+    horizontalDrag: Boolean,
+    controller: BrowserDragController,
+    slotsProvider: () -> List<DocumentBrowserListRules.VisibleSlotBounds>,
+    content: @Composable () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val viewConfig = LocalViewConfiguration.current
+    val isDragged = controller.draggedKey == itemKey
+    val isHeldOnly = controller.heldKey == itemKey && !isDragged
+    val isDropTarget = controller.draggedKey != null && !isDragged && controller.targetDropIndex == index
+
+    val holdOrDragModifier = Modifier.homeHoldOrDragModifier(
+        itemKey = itemKey,
+        dragEnabled = dragEnabled && itemCount > 1,
+        haptic = haptic,
+        viewConfig = viewConfig,
+        onHoldStartVisual = { controller.heldKey = itemKey },
+        onHoldEndWithoutDrag = { controller.triggerMenu(itemKey) },
+        onDragStart = { controller.beginDrag(itemKey, index, slotsProvider()) },
+        onDragMove = { delta -> controller.updateDrag(delta, slotsProvider(), horizontalDrag) },
+        onDragEnd = { controller.endDrag() },
+        onDragCancel = { controller.reset() }
+    )
+
+    val visualModifier = when {
+        isDragged -> Modifier
+            .zIndex(20f)
+            .graphicsLayer {
+                translationX = if (horizontalDrag) controller.dragOffset.x else 0f
+                translationY = controller.dragOffset.y
+                scaleX = if (horizontalDrag) 1.05f else 1.02f
+                scaleY = if (horizontalDrag) 1.05f else 1.02f
+                alpha = 0.94f
+            }
+            .border(2.dp, NexoOrange, RoundedCornerShape(12.dp))
+        isDropTarget -> Modifier
+            .zIndex(1f)
+            .border(2.dp, NexoOrange, RoundedCornerShape(12.dp))
+            .background(NexoOrange.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+        isHeldOnly -> Modifier
+            .graphicsLayer {
+                scaleX = if (horizontalDrag) 1.02f else 1.01f
+                scaleY = if (horizontalDrag) 1.02f else 1.01f
+            }
+            .border(1.5.dp, NexoOrange.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+        else -> Modifier
+    }
+
+    Box(modifier = visualModifier.then(holdOrDragModifier)) {
+        content()
     }
 }
 
@@ -1235,6 +1520,7 @@ private fun BrowserHomeGridSection(
     uiState: BrowserUiState,
     isDarkTheme: Boolean,
     isInVistaPrevia: Boolean,
+    allowDragReorder: Boolean,
     showReorderControls: Boolean,
     onOpenDocument: (DocumentEntity) -> Unit,
     onOpenNote: (Note) -> Unit,
@@ -1243,6 +1529,7 @@ private fun BrowserHomeGridSection(
     onTogglePinNote: (Note) -> Unit,
     onMoveStep: (String, Int) -> Unit,
     onReorderItems: (List<String>) -> Unit,
+    onPostMessage: (String) -> Unit,
     onRenameDoc: (DocumentEntity) -> Unit,
     onDuplicateDoc: (DocumentEntity) -> Unit,
     onConvertDoc: (DocumentEntity) -> Unit,
@@ -1265,16 +1552,34 @@ private fun BrowserHomeGridSection(
     onShareNote: (Note) -> Unit,
     onDeleteNote: (Note) -> Unit
 ) {
-    val haptic = LocalHapticFeedback.current
+    val gridState = rememberLazyGridState()
     val labelsById = remember(uiState.noteLabels) { uiState.noteLabels.associateBy { it.id } }
-    var draggedKey by remember { mutableStateOf<String?>(null) }
-    var dragDeltaY by remember { mutableFloatStateOf(0f) }
+    val dragController = rememberBrowserDragController(items, onReorderItems, onPostMessage)
+
+    fun currentVisibleSlots(): List<DocumentBrowserListRules.VisibleSlotBounds> =
+        gridState.layoutInfo.visibleItemsInfo.map { info ->
+            DocumentBrowserListRules.VisibleSlotBounds(
+                index = info.index,
+                left = info.offset.x.toFloat(),
+                top = info.offset.y.toFloat(),
+                right = (info.offset.x + info.size.width).toFloat(),
+                bottom = (info.offset.y + info.size.height).toFloat()
+            )
+        }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        if (showReorderControls) {
+        if (dragController.draggedKey != null && dragController.targetDropIndex >= 0) {
+            BrowserDragStatusBanner(
+                targetPositionOneBased = dragController.targetDropIndex + 1,
+                totalCount = items.size,
+                crossedPinnedBoundary = dragController.crossedPinnedZone
+            )
+        } else if (showReorderControls) {
             BrowserManualOrderBanner()
         }
+
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Fixed(3),
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 96.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1284,51 +1589,23 @@ private fun BrowserHomeGridSection(
                 .testTag("documents_grid_3col")
         ) {
             itemsIndexed(items, key = { _, item -> item.stableKey }) { idx, entry ->
-                val dragMod = if (showReorderControls) {
-                    Modifier.pointerInput(entry.stableKey, items.size) {
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                draggedKey = entry.stableKey
-                                dragDeltaY = 0f
-                            },
-                            onDragCancel = { draggedKey = null; dragDeltaY = 0f },
-                            onDragEnd = {
-                                val rowDelta = (dragDeltaY / 160f).toInt() * 3
-                                if (rowDelta != 0) {
-                                    val target = (idx + rowDelta).coerceIn(0, items.lastIndex)
-                                    val keys = items.map { it.stableKey }.toMutableList()
-                                    val moved = keys.removeAt(idx)
-                                    keys.add(target, moved)
-                                    onReorderItems(keys)
-                                }
-                                draggedKey = null
-                                dragDeltaY = 0f
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                dragDeltaY += dragAmount.y
-                            }
-                        )
-                    }
-                } else Modifier
-
-                val liftModifier = if (draggedKey == entry.stableKey) {
-                    Modifier.graphicsLayer {
-                        translationY = dragDeltaY
-                        scaleX = 1.03f
-                        scaleY = 1.03f
-                    }
-                } else Modifier
-
-                Box(modifier = liftModifier) {
+                DraggableHomeItemContainer(
+                    itemKey = entry.stableKey,
+                    index = idx,
+                    itemCount = items.size,
+                    dragEnabled = allowDragReorder,
+                    horizontalDrag = true,
+                    controller = dragController,
+                    slotsProvider = ::currentVisibleSlots
+                ) {
                     when (entry) {
                         is BrowserHomeItem.FileItem -> {
                             val doc = entry.doc
                             DocumentGridCard(
                                 doc = doc,
                                 showReorderControls = showReorderControls,
-                                dragHandleModifier = dragMod,
+                                menuTrigger = dragController.menuTriggers[entry.stableKey] ?: 0L,
+                                enableInternalLongPress = false,
                                 onClick = { onOpenDocument(doc) },
                                 onToggleFavorite = { onToggleFavorite(doc) },
                                 onTogglePin = { onTogglePinDocument(doc) },
@@ -1361,6 +1638,8 @@ private fun BrowserHomeGridSection(
                                 folders = uiState.noteFolders,
                                 isDarkTheme = isDarkTheme,
                                 showReorderButtons = showReorderControls,
+                                menuTrigger = dragController.menuTriggers[entry.stableKey] ?: 0L,
+                                enableInternalLongPress = false,
                                 onClick = { onOpenNote(note) },
                                 onTogglePin = { onTogglePinNote(note) },
                                 onChangeColor = { onChangeNoteColor(note) },
@@ -1387,6 +1666,7 @@ private fun BrowserHomeListSection(
     items: List<BrowserHomeItem>,
     uiState: BrowserUiState,
     isDarkTheme: Boolean,
+    allowDragReorder: Boolean,
     showReorderControls: Boolean,
     onOpenDocument: (DocumentEntity) -> Unit,
     onOpenNote: (Note) -> Unit,
@@ -1395,6 +1675,7 @@ private fun BrowserHomeListSection(
     onTogglePinNote: (Note) -> Unit,
     onMoveStep: (String, Int) -> Unit,
     onReorderItems: (List<String>) -> Unit,
+    onPostMessage: (String) -> Unit,
     onRenameDoc: (DocumentEntity) -> Unit,
     onDuplicateDoc: (DocumentEntity) -> Unit,
     onConvertDoc: (DocumentEntity) -> Unit,
@@ -1416,62 +1697,57 @@ private fun BrowserHomeListSection(
     onShareNote: (Note) -> Unit,
     onDeleteNote: (Note) -> Unit
 ) {
-    val haptic = LocalHapticFeedback.current
+    val listState = rememberLazyListState()
     val labelsById = remember(uiState.noteLabels) { uiState.noteLabels.associateBy { it.id } }
-    var draggedKey by remember { mutableStateOf<String?>(null) }
-    var dragDeltaY by remember { mutableFloatStateOf(0f) }
+    val dragController = rememberBrowserDragController(items, onReorderItems, onPostMessage)
+
+    fun currentVisibleSlots(): List<DocumentBrowserListRules.VisibleSlotBounds> {
+        val width = listState.layoutInfo.viewportSize.width.toFloat().coerceAtLeast(100f)
+        return listState.layoutInfo.visibleItemsInfo.map { info ->
+            DocumentBrowserListRules.VisibleSlotBounds(
+                index = info.index,
+                left = 0f,
+                top = info.offset.toFloat(),
+                right = width,
+                bottom = (info.offset + info.size).toFloat()
+            )
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        if (showReorderControls) {
+        if (dragController.draggedKey != null && dragController.targetDropIndex >= 0) {
+            BrowserDragStatusBanner(
+                targetPositionOneBased = dragController.targetDropIndex + 1,
+                totalCount = items.size,
+                crossedPinnedBoundary = dragController.crossedPinnedZone
+            )
+        } else if (showReorderControls) {
             BrowserManualOrderBanner()
         }
+
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxSize()
         ) {
             itemsIndexed(items, key = { _, item -> item.stableKey }) { idx, entry ->
-                val dragMod = if (showReorderControls) {
-                    Modifier.pointerInput(entry.stableKey, items.size) {
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                draggedKey = entry.stableKey
-                                dragDeltaY = 0f
-                            },
-                            onDragCancel = { draggedKey = null; dragDeltaY = 0f },
-                            onDragEnd = {
-                                val deltaIdx = (dragDeltaY / 110f).toInt()
-                                if (deltaIdx != 0) {
-                                    val target = (idx + deltaIdx).coerceIn(0, items.lastIndex)
-                                    val keys = items.map { it.stableKey }.toMutableList()
-                                    val moved = keys.removeAt(idx)
-                                    keys.add(target, moved)
-                                    onReorderItems(keys)
-                                }
-                                draggedKey = null
-                                dragDeltaY = 0f
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                dragDeltaY += dragAmount.y
-                            }
-                        )
-                    }
-                } else Modifier
-
-                val rowLift = if (draggedKey == entry.stableKey) {
-                    Modifier.graphicsLayer { translationY = dragDeltaY; scaleX = 1.02f; scaleY = 1.02f }
-                } else Modifier
-
-                Box(modifier = rowLift.then(dragMod)) {
+                DraggableHomeItemContainer(
+                    itemKey = entry.stableKey,
+                    index = idx,
+                    itemCount = items.size,
+                    dragEnabled = allowDragReorder,
+                    horizontalDrag = false,
+                    controller = dragController,
+                    slotsProvider = ::currentVisibleSlots
+                ) {
                     when (entry) {
                         is BrowserHomeItem.FileItem -> {
                             val doc = entry.doc
                             DocumentListRow(
                                 doc = doc,
                                 showReorderControls = showReorderControls,
-                                dragHandleModifier = dragMod,
+                                menuTrigger = dragController.menuTriggers[entry.stableKey] ?: 0L,
                                 onClick = { onOpenDocument(doc) },
                                 onToggleFavorite = { onToggleFavorite(doc) },
                                 onTogglePin = { onTogglePinDocument(doc) },
@@ -1501,6 +1777,8 @@ private fun BrowserHomeListSection(
                                 folders = uiState.noteFolders,
                                 isDarkTheme = isDarkTheme,
                                 showReorderButtons = showReorderControls,
+                                menuTrigger = dragController.menuTriggers[entry.stableKey] ?: 0L,
+                                enableInternalLongPress = false,
                                 onClick = { onOpenNote(note) },
                                 onTogglePin = { onTogglePinNote(note) },
                                 onChangeColor = { onChangeNoteColor(note) },
@@ -1965,7 +2243,8 @@ private fun DocumentGridCard(
     onDelete: () -> Unit,
     onRemoveFromPreview: (() -> Unit)? = null,
     showReorderControls: Boolean = false,
-    dragHandleModifier: Modifier = Modifier,
+    menuTrigger: Long = 0L,
+    enableInternalLongPress: Boolean = true,
     onTogglePin: () -> Unit = {},
     onMoveUp: () -> Unit = {},
     onMoveDown: () -> Unit = {}
@@ -1973,6 +2252,9 @@ private fun DocumentGridCard(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var menuOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(menuTrigger) {
+        if (menuTrigger > 0L) menuOpen = true
+    }
     val isPdf = doc.format == DocumentFormat.PDF
     val thumbnailBitmap by produceState<Bitmap?>(
         initialValue = null,
@@ -1985,18 +2267,24 @@ private fun DocumentGridCard(
         value = DocumentThumbnailEngine.loadThumbnail(context, doc)
     }
 
+    val interactionModifier = if (enableInternalLongPress) {
+        Modifier.combinedClickable(
+            onClick = onClick,
+            onLongClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                menuOpen = true
+            }
+        )
+    } else {
+        Modifier.clickable(onClick = onClick)
+    }
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    menuOpen = true
-                }
-            )
+            .then(interactionModifier)
             .padding(vertical = 2.dp)
             .testTag("doc_card_${doc.id}")
     ) {
@@ -2092,7 +2380,7 @@ private fun DocumentGridCard(
                 Icon(
                     Icons.Filled.DragHandle,
                     "Arrastrar",
-                    modifier = dragHandleModifier.size(16.dp),
+                    modifier = Modifier.size(16.dp),
                     tint = NexoOrange
                 )
                 IconButton(onClick = onMoveDown, modifier = Modifier.size(22.dp)) {
@@ -2149,12 +2437,15 @@ private fun DocumentListRow(
     onDetails: () -> Unit,
     onDelete: () -> Unit,
     showReorderControls: Boolean = false,
-    dragHandleModifier: Modifier = Modifier,
+    menuTrigger: Long = 0L,
     onTogglePin: () -> Unit = {},
     onMoveUp: () -> Unit = {},
     onMoveDown: () -> Unit = {}
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(menuTrigger) {
+        if (menuTrigger > 0L) menuOpen = true
+    }
     val isPdf = doc.format == DocumentFormat.PDF
     val accent = if (isPdf) PdfRed else modulePrimaryColor(doc.module)
 
@@ -2178,7 +2469,7 @@ private fun DocumentListRow(
                     Icons.Filled.DragHandle,
                     "Arrastrar",
                     tint = NexoOrange,
-                    modifier = dragHandleModifier.size(18.dp)
+                    modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(6.dp))
             }

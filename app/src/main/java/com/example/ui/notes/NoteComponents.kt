@@ -81,6 +81,7 @@ import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -366,36 +367,19 @@ private fun SectionChip(
 @Composable
 fun NotesFolderBreadcrumbRow(
     breadcrumb: List<NoteFolder>,
-    onSelectFolder: (String?) -> Unit,
-    onCreateFolderClick: () -> Unit
+    onSelectFolder: (String?) -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        verticalAlignment = Alignment.CenterVertically
     ) {
         BreadcrumbScrollChain(
             breadcrumb = breadcrumb,
             onSelectFolder = onSelectFolder,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.fillMaxWidth()
         )
-        Surface(
-            onClick = onCreateFolderClick,
-            shape = RoundedCornerShape(10.dp),
-            color = NexoOrange.copy(alpha = 0.12f),
-            modifier = Modifier.testTag("notes_new_folder_btn")
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(Icons.Filled.CreateNewFolder, null, tint = NexoOrange, modifier = Modifier.size(16.dp))
-                Text("Carpeta", style = MaterialTheme.typography.labelMedium, color = NexoOrange)
-            }
-        }
     }
 }
 
@@ -618,6 +602,8 @@ fun NoteGridCard(
     folders: List<NoteFolder>,
     isDarkTheme: Boolean,
     showReorderButtons: Boolean,
+    menuTrigger: Long = 0L,
+    enableInternalLongPress: Boolean = true,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onChangeColor: () -> Unit,
@@ -633,11 +619,26 @@ fun NoteGridCard(
 ) {
     val haptic = LocalHapticFeedback.current
     var menuOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(menuTrigger) {
+        if (menuTrigger > 0L) menuOpen = true
+    }
     val bgColor = Color(note.color.backgroundColorLong(isDarkTheme))
     val borderColor = if (note.color == NoteColor.DEFAULT) {
         MaterialTheme.colorScheme.outlineVariant
     } else {
         bgColor.copy(alpha = 0.85f)
+    }
+
+    val interactionModifier = if (enableInternalLongPress) {
+        Modifier.combinedClickable(
+            onClick = onClick,
+            onLongClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                menuOpen = true
+            }
+        )
+    } else {
+        Modifier.clickable(onClick = onClick)
     }
 
     Card(
@@ -646,13 +647,7 @@ fun NoteGridCard(
         border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    menuOpen = true
-                }
-            )
+            .then(interactionModifier)
             .testTag("note_card_${note.id}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -847,6 +842,8 @@ fun NoteListRow(
     folders: List<NoteFolder>,
     isDarkTheme: Boolean,
     showReorderButtons: Boolean,
+    menuTrigger: Long = 0L,
+    enableInternalLongPress: Boolean = true,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onChangeColor: () -> Unit,
@@ -862,9 +859,24 @@ fun NoteListRow(
 ) {
     val haptic = LocalHapticFeedback.current
     var menuOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(menuTrigger) {
+        if (menuTrigger > 0L) menuOpen = true
+    }
     val bgColor = Color(note.color.backgroundColorLong(isDarkTheme))
     val primaryInk = if (note.color != NoteColor.DEFAULT && !isDarkTheme) Color(0xFF171C24) else MaterialTheme.colorScheme.onSurface
     val mutedInk = if (note.color != NoteColor.DEFAULT && !isDarkTheme) Color(0xFF334155) else MaterialTheme.colorScheme.onSurfaceVariant
+
+    val interactionModifier = if (enableInternalLongPress) {
+        Modifier.combinedClickable(
+            onClick = onClick,
+            onLongClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                menuOpen = true
+            }
+        )
+    } else {
+        Modifier.clickable(onClick = onClick)
+    }
 
     Card(
         shape = RoundedCornerShape(12.dp),
@@ -872,13 +884,7 @@ fun NoteListRow(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    menuOpen = true
-                }
-            )
+            .then(interactionModifier)
             .testTag("note_row_${note.id}")
     ) {
         Row(

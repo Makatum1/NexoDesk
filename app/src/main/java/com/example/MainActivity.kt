@@ -60,6 +60,7 @@ import com.example.ui.browser.DocumentBrowserScreen
 import com.example.ui.browser.SettingsScreen
 import com.example.ui.browser.TemplatesScreen
 import com.example.ui.components.AppLockScreen
+import com.example.ui.components.DynamicMimeCreateDocumentContract
 import com.example.ui.editors.CalcEditorScreen
 import com.example.ui.editors.ImpressEditorScreen
 import com.example.ui.editors.PdfViewerScreen
@@ -288,7 +289,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                             context.startActivity(chooser)
                         }
                     },
-                    onDeleteNoteToTrash = viewModel::moveNoteToTrash
+                    onDeleteNoteToTrash = viewModel::moveNoteToTrash,
+                    onPostMessage = viewModel::postMessage
                 )
             }
 
@@ -304,11 +306,22 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onSortChange = viewModel::setNotesSortOrder,
                     onToggleGridView = viewModel::toggleNotesGridView,
                     onOpenNote = { note -> viewModel.openNoteEditor(note.id, returnTo = ActiveScreen.Notes) },
-                    onCreateNote = { type, folderId ->
-                        viewModel.createAndOpenNote(noteType = type, folderId = folderId, returnTo = ActiveScreen.Notes)
+                    onCreateNote = { type, folderId, extUri, extFmt ->
+                        viewModel.createAndOpenNote(
+                            noteType = type,
+                            folderId = folderId,
+                            externalUri = extUri,
+                            externalFormat = extFmt,
+                            returnTo = ActiveScreen.Notes
+                        )
                     },
-                    onCreateImageNoteFromUri = { uri, folderId ->
-                        viewModel.importImageForNewOrExistingNote(uri = uri, folderId = folderId)
+                    onCreateImageNoteFromUri = { uri, folderId, extUri, extFmt ->
+                        viewModel.importImageForNewOrExistingNote(
+                            uri = uri,
+                            folderId = folderId,
+                            externalUri = extUri,
+                            externalFormat = extFmt
+                        )
                     },
                     allocateCameraTempFile = viewModel::allocateNoteCameraTempFile,
                     onTogglePin = viewModel::toggleNotePin,
@@ -364,6 +377,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         onCreateLabel = { name, color -> viewModel.createNoteLabel(name, color) },
                         onDeleteLabel = viewModel::deleteNoteLabel,
                         onCreateFolder = { name, parentId -> viewModel.createNoteFolder(name, parentId) },
+                        onLinkExternalUri = viewModel::linkNoteToExternalUri,
+                        onUnlinkExternalUri = viewModel::unlinkNoteExternalUri,
                         onRenderDrawingPng = viewModel::renderNoteDrawingPng,
                         onImportImageUri = { uri ->
                             viewModel.importImageForNewOrExistingNote(uri = uri, existingNote = editing)
@@ -980,18 +995,4 @@ private fun SaveAsFormatPickerDialog(
             }
         }
     )
-}
-
-private class DynamicMimeCreateDocumentContract : ActivityResultContract<Pair<String, String>, Uri?>() {
-    override fun createIntent(context: Context, input: Pair<String, String>): Intent {
-        val (mimeType, suggestedName) = input
-        return Intent(Intent.ACTION_CREATE_DOCUMENT)
-            .addCategory(Intent.CATEGORY_OPENABLE)
-            .setType(mimeType)
-            .putExtra(Intent.EXTRA_TITLE, suggestedName)
-    }
-
-    override fun parseResult(resultCode: Int, intent: Intent?): Uri? {
-        return if (resultCode == Activity.RESULT_OK) intent?.data else null
-    }
 }

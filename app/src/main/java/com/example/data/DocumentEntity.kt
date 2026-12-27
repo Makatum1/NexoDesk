@@ -108,7 +108,7 @@ interface DocumentDao {
         NoteFolderEntity::class,
         NoteLabelEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class NexoDeskDatabase : RoomDatabase() {
@@ -189,6 +189,14 @@ abstract class NexoDeskDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE notes ADD COLUMN externalUri TEXT")
+                db.execSQL("ALTER TABLE notes ADD COLUMN externalFormat TEXT")
+                db.execSQL("ALTER TABLE notes ADD COLUMN externalDisplayName TEXT")
+            }
+        }
+
         fun getInstance(context: Context): NexoDeskDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -196,7 +204,7 @@ abstract class NexoDeskDatabase : RoomDatabase() {
                     NexoDeskDatabase::class.java,
                     "nexodesk_documents.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }

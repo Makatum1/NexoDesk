@@ -30,19 +30,24 @@ import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,11 +65,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.notes.NoteColor
+import com.example.model.notes.NoteExternalFormat
 import com.example.model.notes.NoteFolder
 import com.example.model.notes.NoteLabel
+import com.example.model.notes.NoteType
 import com.example.model.notes.NotesDomainRules
 import com.example.ui.theme.NexoOrange
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NoteFolderPickerDialog(
     title: String,
@@ -72,13 +80,29 @@ fun NoteFolderPickerDialog(
     confirmLabel: String,
     folders: List<NoteFolder>,
     initialSelectedFolderId: String?,
+    externalSaveNoteType: NoteType? = null,
     onDismiss: () -> Unit,
     onCreateInlineFolder: ((name: String, parentId: String?) -> Unit)? = null,
+    onPickDeviceStorage: ((selectedInternalFolderId: String?, format: NoteExternalFormat, suggestedFileName: String) -> Unit)? = null,
     onConfirm: (selectedFolderId: String?) -> Unit
 ) {
     var selectedFolderId by remember(initialSelectedFolderId) { mutableStateOf(initialSelectedFolderId) }
     var newFolderName by remember { mutableStateOf("") }
     var inlineError by remember { mutableStateOf<String?>(null) }
+    val supportedFormats = remember(externalSaveNoteType) {
+        externalSaveNoteType?.supportedExternalFormats() ?: listOf(NoteExternalFormat.MD, NoteExternalFormat.TXT)
+    }
+    var selectedExtFormat by remember(externalSaveNoteType) {
+        mutableStateOf(externalSaveNoteType?.defaultExternalFormat() ?: NoteExternalFormat.MD)
+    }
+    var externalBaseName by remember(externalSaveNoteType) {
+        mutableStateOf(
+            if (externalSaveNoteType != null) {
+                NotesDomainRules.buildSuggestedExternalFileName(externalSaveNoteType, "", selectedExtFormat)
+                    .substringBeforeLast('.')
+            } else ""
+        )
+    }
     val flattened = remember(folders) { NotesDomainRules.flattenedFoldersWithPaths(folders) }
 
     AlertDialog(
@@ -133,6 +157,70 @@ fun NoteFolderPickerDialog(
                         Text(msg, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                 }
+
+                if (externalSaveNoteType != null && onPickDeviceStorage != null) {
+                    HorizontalDivider()
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = NexoOrange.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, NexoOrange.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Guardar en tu disco / app de Archivos",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = NexoOrange
+                            )
+                            OutlinedTextField(
+                                value = externalBaseName,
+                                onValueChange = { externalBaseName = it },
+                                label = { Text("Nombre en Archivos (.${selectedExtFormat.extension})") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                supportedFormats.forEach { fmt ->
+                                    FilterChip(
+                                        selected = selectedExtFormat == fmt,
+                                        onClick = { selectedExtFormat = fmt },
+                                        label = { Text(fmt.shortLabel) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = NexoOrange.copy(alpha = 0.16f),
+                                            selectedLabelColor = NexoOrange
+                                        )
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val suggested = NotesDomainRules.buildSuggestedExternalFileName(
+                                        noteType = externalSaveNoteType,
+                                        rawTitle = externalBaseName,
+                                        format = selectedExtFormat
+                                    )
+                                    onPickDeviceStorage(selectedFolderId, selectedExtFormat, suggested)
+                                },
+                                border = BorderStroke(1.dp, NexoOrange),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = NexoOrange),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("note_pick_device_storage_btn")
+                            ) {
+                                Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Elegir carpeta en Archivos…")
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
@@ -142,6 +230,91 @@ fun NoteFolderPickerDialog(
                 modifier = Modifier.testTag("note_folder_picker_confirm")
             ) {
                 Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun NoteExternalSaveOptionsDialog(
+    noteType: NoteType,
+    initialTitle: String,
+    alreadyLinkedName: String?,
+    onDismiss: () -> Unit,
+    onConfirmSafPick: (format: NoteExternalFormat, suggestedFileName: String) -> Unit,
+    onUnlink: (() -> Unit)? = null
+) {
+    val supported = remember(noteType) { noteType.supportedExternalFormats() }
+    var chosenFormat by remember(noteType) { mutableStateOf(noteType.defaultExternalFormat()) }
+    var fileBaseName by remember(initialTitle, noteType) {
+        mutableStateOf(
+            NotesDomainRules.buildSuggestedExternalFileName(noteType, initialTitle, chosenFormat)
+                .substringBeforeLast('.')
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.Save, null, tint = NexoOrange) },
+        title = { Text(if (alreadyLinkedName != null) "Ubicación en Archivos" else "Guardar nota en Archivos") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!alreadyLinkedName.isNullOrBlank()) {
+                    Text(
+                        text = "Archivo vinculado actual: $alreadyLinkedName",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedTextField(
+                    value = fileBaseName,
+                    onValueChange = { fileBaseName = it },
+                    label = { Text("Nombre del archivo (.${chosenFormat.extension})") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    supported.forEach { fmt ->
+                        FilterChip(
+                            selected = chosenFormat == fmt,
+                            onClick = { chosenFormat = fmt },
+                            label = { Text(fmt.shortLabel) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = NexoOrange.copy(alpha = 0.16f),
+                                selectedLabelColor = NexoOrange
+                            )
+                        )
+                    }
+                }
+                if (onUnlink != null && !alreadyLinkedName.isNullOrBlank()) {
+                    TextButton(onClick = onUnlink) {
+                        Text("Desvincular del almacenamiento externo", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val suggested = NotesDomainRules.buildSuggestedExternalFileName(
+                        noteType = noteType,
+                        rawTitle = fileBaseName,
+                        format = chosenFormat
+                    )
+                    onConfirmSafPick(chosenFormat, suggested)
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = NexoOrange)
+            ) {
+                Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Elegir en Archivos…")
             }
         },
         dismissButton = {

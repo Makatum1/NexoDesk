@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
@@ -116,10 +117,12 @@ import com.example.model.notes.NoteChecklistItem
 import com.example.model.notes.NoteColor
 import com.example.model.notes.NoteDrawingPoint
 import com.example.model.notes.NoteDrawingStroke
+import com.example.model.notes.NoteExternalFormat
 import com.example.model.notes.NoteFolder
 import com.example.model.notes.NoteLabel
 import com.example.model.notes.NoteType
 import com.example.model.notes.NotesDomainRules
+import com.example.ui.components.DynamicMimeCreateDocumentContract
 import com.example.ui.theme.NexoOrange
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -148,6 +151,8 @@ fun NoteEditorScreen(
     onCreateLabel: (String, NoteColor) -> Unit,
     onDeleteLabel: (String) -> Unit,
     onCreateFolder: (String, String?) -> Unit,
+    onLinkExternalUri: (Note, Uri, NoteExternalFormat) -> Unit = { _, _, _ -> },
+    onUnlinkExternalUri: (Note) -> Unit = {},
     onRenderDrawingPng: suspend (List<NoteDrawingStroke>, String?) -> String?,
     onImportImageUri: suspend (Uri) -> Unit,
     allocateCameraTempFile: () -> File,
@@ -165,6 +170,9 @@ fun NoteEditorScreen(
     var draftFolderId by remember(note.id) { mutableStateOf(note.folderId) }
     var draftStrokes by remember(note.id) { mutableStateOf(note.drawingStrokes) }
     var draftAttachmentPath by remember(note.id, note.attachmentPath) { mutableStateOf(note.attachmentPath) }
+    var draftExternalUri by remember(note.id, note.externalUri) { mutableStateOf(note.externalUri) }
+    var draftExternalFormat by remember(note.id, note.externalFormat) { mutableStateOf(note.externalFormat) }
+    var draftExternalDisplayName by remember(note.id, note.externalDisplayName) { mutableStateOf(note.externalDisplayName) }
     var draftPinned by remember(note.id, note.isPinned) { mutableStateOf(note.isPinned) }
     var draftArchived by remember(note.id, note.isArchived) { mutableStateOf(note.isArchived) }
     var isDirty by remember(note.id) { mutableStateOf(false) }
@@ -174,6 +182,8 @@ fun NoteEditorScreen(
     var showColorDialog by remember { mutableStateOf(false) }
     var showLabelsDialog by remember { mutableStateOf(false) }
     var showFolderDialog by remember { mutableStateOf(false) }
+    var showExternalSaveDialog by remember { mutableStateOf(false) }
+    var pendingExternalFormatForSaf by remember { mutableStateOf<NoteExternalFormat?>(null) }
     var showShareDialog by remember { mutableStateOf(false) }
     var showImageSourceDialog by remember { mutableStateOf(false) }
     var showDrawingDialog by remember(note.id) {
@@ -192,6 +202,9 @@ fun NoteEditorScreen(
         folderId = draftFolderId,
         attachmentPath = draftAttachmentPath,
         drawingStrokes = draftStrokes,
+        externalUri = draftExternalUri,
+        externalFormat = draftExternalFormat,
+        externalDisplayName = draftExternalDisplayName,
         isPinned = draftPinned,
         isArchived = draftArchived
     )
@@ -201,6 +214,21 @@ fun NoteEditorScreen(
         onSave(current, silent)
         isDirty = false
         lastSavedAt = System.currentTimeMillis()
+    }
+
+    val linkExternalSafLauncher = rememberLauncherForActivityResult(
+        contract = DynamicMimeCreateDocumentContract()
+    ) { pickedUri ->
+        val fmt = pendingExternalFormatForSaf
+        pendingExternalFormatForSaf = null
+        if (pickedUri != null && fmt != null) {
+            val snapshot = buildCurrentDraft()
+            draftExternalUri = pickedUri.toString()
+            draftExternalFormat = fmt.extension
+            draftExternalDisplayName = NotesDomainRules.buildSuggestedExternalFileName(draftType, draftTitle, fmt)
+            isDirty = false
+            onLinkExternalUri(snapshot, pickedUri, fmt)
+        }
     }
 
     val voiceLauncher = rememberLauncherForActivityResult(
@@ -334,6 +362,7 @@ fun NoteEditorScreen(
                 onOpenImage = { showImageSourceDialog = true },
                 onVoiceDictate = { launchVoiceDictation() },
                 onOpenColor = { showColorDialog = true },
+                onSaveToFiles = { showExternalSaveDialog = true },
                 onDuplicate = {
                     if (isDirty) commitSave(silent = true)
                     onDuplicate(buildCurrentDraft())
@@ -361,6 +390,7 @@ fun NoteEditorScreen(
             draftAttachmentPath = draftAttachmentPath,
             draftFolderId = draftFolderId,
             draftLabelIds = draftLabelIds,
+            externalDisplayName = if (!draftExternalUri.isNullOrBlank()) draftExternalDisplayName ?: "Archivo en disco" else null,
             folders = folders,
             labels = labels,
             primaryInk = primaryInk,
@@ -380,7 +410,8 @@ fun NoteEditorScreen(
                 isDirty = true
             },
             onOpenFolderPicker = { showFolderDialog = true },
-            onOpenLabelsPicker = { showLabelsDialog = true }
+            onOpenLabelsPicker = { showLabelsDialog = true },
+            onOpenExternalSave = { showExternalSaveDialog = true }
         )
     }
 
@@ -439,6 +470,33 @@ fun NoteEditorScreen(
                 showFolderDialog = false
                 draftFolderId = chosenFolder
                 onMoveToFolder(buildCurrentDraft(), chosenFolder)
+                isDirty = false
+            }
+        )
+    }
+
+    if (showExternalSaveDialog) {
+        NoteExternalSaveOptionsDialog(
+            noteType = draftType,
+            initialTitle = draftTitle,
+            alreadyLinkedName = if (!draftExternalUri.isNullOrBlank()) draftExternalDisplayName else null,
+            onDismiss = { showExternalSaveDialog = false },
+            onConfirmSafPick = { format, suggestedName ->
+                showExternalSaveDialog = false
+                pendingExternalFormatForSaf = format
+                runCatching {
+                    linkExternalSafLauncher.launch(format.mimeType to suggestedName)
+                }.onFailure {
+                    pendingExternalFormatForSaf = null
+                    onShowMessage("No se pudo abrir la aplicación de Archivos en este dispositivo.")
+                }
+            },
+            onUnlink = {
+                showExternalSaveDialog = false
+                draftExternalUri = null
+                draftExternalFormat = null
+                draftExternalDisplayName = null
+                onUnlinkExternalUri(buildCurrentDraft())
                 isDirty = false
             }
         )
@@ -593,6 +651,7 @@ private fun NoteEditorBodyContent(
     draftAttachmentPath: String?,
     draftFolderId: String?,
     draftLabelIds: List<String>,
+    externalDisplayName: String?,
     folders: List<NoteFolder>,
     labels: List<NoteLabel>,
     primaryInk: Color,
@@ -604,7 +663,8 @@ private fun NoteEditorBodyContent(
     onAttachmentClick: () -> Unit,
     onRemoveAttachment: () -> Unit,
     onOpenFolderPicker: () -> Unit,
-    onOpenLabelsPicker: () -> Unit
+    onOpenLabelsPicker: () -> Unit,
+    onOpenExternalSave: () -> Unit
 ) {
     val labelsById = remember(labels) { labels.associateBy { it.id } }
 
@@ -667,6 +727,14 @@ private fun NoteEditorBodyContent(
                 ink = primaryInk,
                 onClick = { if (!readOnly) onOpenFolderPicker() }
             )
+            if (externalDisplayName != null || !readOnly) {
+                EditorMetaChip(
+                    text = if (externalDisplayName != null) "Archivos: $externalDisplayName" else "Guardar en Archivos…",
+                    icon = Icons.Filled.FolderOpen,
+                    ink = if (externalDisplayName != null) NexoOrange else mutedInk,
+                    onClick = { if (!readOnly) onOpenExternalSave() }
+                )
+            }
             draftLabelIds.forEach { lid ->
                 labelsById[lid]?.let { label ->
                     EditorMetaChip(
@@ -886,6 +954,7 @@ private fun NoteEditorBottomBar(
     onOpenImage: () -> Unit,
     onVoiceDictate: () -> Unit,
     onOpenColor: () -> Unit,
+    onSaveToFiles: () -> Unit,
     onDuplicate: () -> Unit,
     onTrash: () -> Unit,
     onRestore: () -> Unit,
@@ -960,6 +1029,11 @@ private fun NoteEditorBottomBar(
                             onClick = { moreMenuOpen = false; onDeletePermanent() }
                         )
                     } else {
+                        DropdownMenuItem(
+                            text = { Text("Guardar en Archivos…") },
+                            leadingIcon = { Icon(Icons.Filled.FolderOpen, null) },
+                            onClick = { moreMenuOpen = false; onSaveToFiles() }
+                        )
                         DropdownMenuItem(
                             text = { Text("Crear una copia") },
                             leadingIcon = { Icon(Icons.Filled.ContentCopy, null) },

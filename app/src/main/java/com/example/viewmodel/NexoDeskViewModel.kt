@@ -16,6 +16,7 @@ import com.example.data.notes.NotesRepository
 import com.example.model.notes.Note
 import com.example.model.notes.NoteColor
 import com.example.model.notes.NoteDrawingStroke
+import com.example.model.notes.NoteExternalFormat
 import com.example.model.notes.NoteFolder
 import com.example.model.notes.NoteLabel
 import com.example.model.notes.NoteSection
@@ -251,6 +252,63 @@ internal object DocumentBrowserListRules {
         } else {
             sorted
         }
+    }
+
+    data class VisibleSlotBounds(
+        val index: Int,
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float
+    ) {
+        val centerX: Float get() = (left + right) / 2f
+        val centerY: Float get() = (top + bottom) / 2f
+        fun contains(x: Float, y: Float): Boolean = x in left..right && y in top..bottom
+    }
+
+    data class DragDropTargetResult(
+        val targetIndex: Int,
+        val crossedPinnedBoundary: Boolean
+    )
+
+    fun resolveDropTarget(
+        items: List<BrowserHomeItem>,
+        startIndex: Int,
+        dragCenterX: Float,
+        dragCenterY: Float,
+        visibleSlots: List<VisibleSlotBounds>
+    ): DragDropTargetResult {
+        if (items.isEmpty() || startIndex !in items.indices) {
+            return DragDropTargetResult(startIndex.coerceAtLeast(0), false)
+        }
+        val directHit = visibleSlots.firstOrNull { it.contains(dragCenterX, dragCenterY) }
+        val rawIndex = directHit?.index ?: visibleSlots.minByOrNull { slot ->
+            val dx = slot.centerX - dragCenterX
+            val dy = slot.centerY - dragCenterY
+            dx * dx + dy * dy
+        }?.index ?: startIndex
+
+        val pinnedCount = items.count { it.isPinned }
+        val isDraggedPinned = items[startIndex].isPinned
+        val minIdx = if (isDraggedPinned) 0 else pinnedCount
+        val maxIdx = if (isDraggedPinned) (pinnedCount - 1).coerceAtLeast(0) else items.lastIndex
+        val clamped = if (minIdx <= maxIdx) rawIndex.coerceIn(minIdx, maxIdx) else startIndex
+        return DragDropTargetResult(
+            targetIndex = clamped,
+            crossedPinnedBoundary = rawIndex != clamped
+        )
+    }
+
+    fun reorderKeysMovingIndex(
+        keys: List<String>,
+        fromIndex: Int,
+        toIndex: Int
+    ): List<String> {
+        if (fromIndex !in keys.indices || toIndex !in keys.indices || fromIndex == toIndex) return keys
+        val mutable = keys.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        return mutable
     }
 }
 
@@ -1872,30 +1930,34 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
             val pinnedKeys = newOrderedKeys.filter { currentItems[it]?.isPinned == true }
             val unpinnedKeys = newOrderedKeys.filter { currentItems[it]?.isPinned != true }
             val partitioned = pinnedKeys + unpinnedKeys
+            val partitionedSet = partitioned.toSet()
 
-            val docIds = mutableListOf<String>()
-            val noteIds = mutableListOf<String>()
-            partitioned.forEach { key ->
-                when {
-                    key.startsWith("doc:") -> docIds.add(key.removePrefix("doc:"))
-                    key.startsWith("note:") -> noteIds.add(key.removePrefix("note:"))
-                }
-            }
-            // Usar orden global compartido intercalando ambos grupos según partitioned
-            val docOrderPairs = mutableListOf<Pair<String, Int>>()
-            val noteOrderPairs = mutableListOf<Pair<String, Int>>()
             partitioned.forEachIndexed { idx, key ->
                 when {
-                    key.startsWith("doc:") -> docOrderPairs.add(key.removePrefix("doc:") to idx)
-                    key.startsWith("note:") -> noteOrderPairs.add(key.removePrefix("note:") to idx)
+                    key.startsWith("doc:") -> database.documentDao().setManualOrder(key.removePrefix("doc:"), idx)
+                    key.startsWith("note:") -> database.notesDao().setNoteManualOrder(key.removePrefix("note:"), idx)
                 }
             }
-            docOrderPairs.forEach { (id, order) ->
-                database.documentDao().setManualOrder(id, order)
-            }
-            noteOrderPairs.forEach { (id, order) ->
-                database.notesDao().setNoteManualOrder(id, order)
-            }
+
+            // Mantener los elementos fuera del bloque visible (p. ej. > 15 en Vista Previa)
+            // estrictamente detrás en manualOrder para evitar colisiones en 0.
+            var nextIdx = partitioned.size
+            database.documentDao().getNonTrashed()
+                .filter { "doc:${it.id}" !in partitionedSet }
+                .sortedWith(
+                    compareByDescending<DocumentEntity> { it.isPinned }
+                        .thenBy { it.manualOrder }
+                        .thenByDescending { it.lastModified }
+                )
+                .forEach { database.documentDao().setManualOrder(it.id, nextIdx++) }
+            database.notesDao().getAllNotesSnapshot()
+                .filter { !it.isTrashed && !it.isArchived && "note:${it.id}" !in partitionedSet }
+                .sortedWith(
+                    compareByDescending<com.example.data.notes.NoteEntity> { it.isPinned }
+                        .thenBy { it.manualOrder }
+                        .thenByDescending { it.updatedAt }
+                )
+                .forEach { database.notesDao().setNoteManualOrder(it.id, nextIdx++) }
         }
     }
 
@@ -1948,18 +2010,42 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         initialBody: String = "",
         initialAttachmentPath: String? = null,
         initialStrokes: List<NoteDrawingStroke> = emptyList(),
+        externalUri: Uri? = null,
+        externalFormat: NoteExternalFormat? = null,
         returnTo: ActiveScreen = _activeScreen.value
     ) {
         viewModelScope.launch {
             val resolvedReturn = if (returnTo == ActiveScreen.Browser) ActiveScreen.Browser else ActiveScreen.Notes
+            val chosenFormat = externalFormat ?: noteType.defaultExternalFormat()
+            val displayName = externalUri?.let { uri ->
+                notesRepository.persistUriPermission(uri)
+                notesRepository.resolveUriDisplayName(uri)
+                    ?: NotesDomainRules.buildSuggestedExternalFileName(noteType, initialTitle, chosenFormat)
+            }
+            val cleanTitle = if (initialTitle.isBlank() && !displayName.isNullOrBlank()) {
+                displayName.substringBeforeLast('.').takeIf { it.isNotBlank() }.orEmpty()
+            } else {
+                initialTitle
+            }
             notesRepository.createQuickNote(
-                title = initialTitle,
+                title = cleanTitle,
                 body = initialBody,
                 noteType = noteType,
                 folderId = folderId,
                 attachmentPath = initialAttachmentPath,
-                drawingStrokes = initialStrokes
+                drawingStrokes = initialStrokes,
+                externalUri = externalUri?.toString(),
+                externalFormat = if (externalUri != null) chosenFormat.extension else null,
+                externalDisplayName = displayName
             ).onSuccess { created ->
+                if (externalUri != null) {
+                    val folderPath = NotesDomainRules.formatFolderPath(created.folderId, notesState.value.folders)
+                    notesRepository.syncNoteToExternalUri(created, folderPath).onSuccess { syncedName ->
+                        _snackbarMessage.value = "Nota creada y guardada en «${syncedName ?: displayName ?: "Archivos"}»"
+                    }.onFailure { err ->
+                        _snackbarMessage.value = "Nota creada, pero falló la escritura en disco: ${err.localizedMessage ?: "sin permiso"}"
+                    }
+                }
                 openNoteEditor(created.id, returnTo = resolvedReturn)
             }.onFailure { err ->
                 _snackbarMessage.value = "No se pudo crear la nota: ${err.localizedMessage ?: "error inesperado"}"
@@ -1969,12 +2055,58 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
 
     fun saveNote(note: Note, silent: Boolean = false) {
         viewModelScope.launch {
-            notesRepository.saveNote(note).onSuccess {
-                if (!silent) {
+            notesRepository.saveNote(note).onSuccess { saved ->
+                if (saved.hasExternalLink()) {
+                    val folderPath = NotesDomainRules.formatFolderPath(saved.folderId, notesState.value.folders)
+                    notesRepository.syncNoteToExternalUri(saved, folderPath).onSuccess { syncedName ->
+                        if (!silent) {
+                            _snackbarMessage.value = "Nota guardada y sincronizada con «${syncedName ?: "Archivos"}»"
+                        }
+                    }.onFailure { err ->
+                        _snackbarMessage.value = "Guardada en NexoDesk, pero falló al escribir en Archivos: ${err.localizedMessage ?: "error"}"
+                    }
+                } else if (!silent) {
                     _snackbarMessage.value = "Nota guardada"
                 }
             }.onFailure { err ->
                 _snackbarMessage.value = "No se pudo guardar la nota, inténtalo de nuevo (${err.localizedMessage ?: "error"})"
+            }
+        }
+    }
+
+    fun linkNoteToExternalUri(note: Note, uri: Uri, format: NoteExternalFormat) {
+        viewModelScope.launch {
+            notesRepository.persistUriPermission(uri)
+            val displayName = notesRepository.resolveUriDisplayName(uri)
+                ?: NotesDomainRules.buildSuggestedExternalFileName(note.noteType, note.title, format)
+            val updated = note.copy(
+                externalUri = uri.toString(),
+                externalFormat = format.extension,
+                externalDisplayName = displayName
+            )
+            notesRepository.saveNote(updated).onSuccess { saved ->
+                val folderPath = NotesDomainRules.formatFolderPath(saved.folderId, notesState.value.folders)
+                notesRepository.syncNoteToExternalUri(saved, folderPath).onSuccess {
+                    _snackbarMessage.value = "Nota vinculada y guardada en «$displayName»"
+                }.onFailure { err ->
+                    _snackbarMessage.value = "No se pudo escribir en Archivos: ${err.localizedMessage ?: "error"}"
+                }
+            }.onFailure { err ->
+                _snackbarMessage.value = "No se pudo vincular la nota: ${err.localizedMessage}"
+            }
+        }
+    }
+
+    fun unlinkNoteExternalUri(note: Note) {
+        viewModelScope.launch {
+            notesRepository.saveNote(
+                note.copy(
+                    externalUri = null,
+                    externalFormat = null,
+                    externalDisplayName = null
+                )
+            ).onSuccess {
+                _snackbarMessage.value = "Desvinculada del archivo en disco (sigue guardada en Notas)"
             }
         }
     }
@@ -2163,19 +2295,28 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         uri: Uri,
         existingNote: Note? = null,
         folderId: String? = null,
+        externalUri: Uri? = null,
+        externalFormat: NoteExternalFormat? = null,
         onCompleted: (String) -> Unit = {}
     ) {
         viewModelScope.launch {
             notesRepository.importImageUriToMedia(uri).onSuccess { path ->
                 if (existingNote != null) {
                     val updated = existingNote.copy(attachmentPath = path)
-                    notesRepository.saveNote(updated)
+                    notesRepository.saveNote(updated).onSuccess { saved ->
+                        if (saved.hasExternalLink()) {
+                            val folderPath = NotesDomainRules.formatFolderPath(saved.folderId, notesState.value.folders)
+                            notesRepository.syncNoteToExternalUri(saved, folderPath)
+                        }
+                    }
                     onCompleted(path)
                 } else {
                     createAndOpenNote(
                         noteType = NoteType.IMAGE,
                         folderId = folderId,
-                        initialAttachmentPath = path
+                        initialAttachmentPath = path,
+                        externalUri = externalUri,
+                        externalFormat = externalFormat
                     )
                 }
             }.onFailure { err ->
