@@ -3,6 +3,10 @@ package com.example
 import android.content.Context
 import android.graphics.Color
 import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.DocumentEntity
 import com.example.data.DocumentRepository
@@ -283,7 +287,7 @@ class PdfEditAndPreviewRulesTest {
     }
 
     @Test
-    fun `vista previa caps to 15 items deduplicates repeats and places most recently opened first`() {
+    fun `vista previa caps to 10 items deduplicates repeats and places most recently opened first`() {
         val docs = mutableListOf<DocumentEntity>()
         // 7 copias repetidas del mismo documento con distintos IDs y fechas
         for (i in 1..7) {
@@ -295,8 +299,8 @@ class PdfEditAndPreviewRulesTest {
                 lastOpenedAt = if (i == 7) 9_999L else 0L
             )
         }
-        // Otros 18 documentos distintos
-        for (k in 1..18) {
+        // Otros 12 documentos distintos
+        for (k in 1..12) {
             docs += sampleDoc(
                 id = "other-$k",
                 title = "Documento $k",
@@ -315,7 +319,7 @@ class PdfEditAndPreviewRulesTest {
             isGridView = true
         )
 
-        assertEquals(15, vistaPrevia.size)
+        assertEquals(10, vistaPrevia.size)
         assertEquals(1, vistaPrevia.count { it.title == "Factura Proveedor" && it.formatExtension == "pdf" })
         assertEquals("dup-7", vistaPrevia.first().id)
 
@@ -331,7 +335,7 @@ class PdfEditAndPreviewRulesTest {
             sort = DocumentSortOrder.MODIFIED_DESC,
             isGridView = true
         )
-        assertEquals(15, afterOpenPreview.size)
+        assertEquals(10, afterOpenPreview.size)
         assertEquals("other-1", afterOpenPreview.first().id)
 
         val recent = DocumentBrowserListRules.computeVisibleDocuments(
@@ -342,7 +346,7 @@ class PdfEditAndPreviewRulesTest {
             sort = DocumentSortOrder.MODIFIED_DESC,
             isGridView = false
         )
-        assertEquals(15, recent.size)
+        assertEquals(10, recent.size)
         assertEquals("other-1", recent.first().id)
         assertEquals(1, recent.count { it.title == "Factura Proveedor" && it.formatExtension == "pdf" })
     }
@@ -445,6 +449,82 @@ class PdfEditAndPreviewRulesTest {
             assertEquals("doc-new", previewAfterReopen.first().id)
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun `database downgrades cleanly from v6 notes build to v4 preserving all documents`() = runTest {
+        val dbFile = tempFolder.newFile("downgrade_v6.db")
+        dbFile.delete()
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbFile.absolutePath)
+                .callback(object : SupportSQLiteOpenHelper.Callback(6) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL(
+                            """
+                            CREATE TABLE IF NOT EXISTS documents (
+                                id TEXT NOT NULL PRIMARY KEY,
+                                title TEXT NOT NULL,
+                                fileName TEXT NOT NULL,
+                                filePath TEXT NOT NULL,
+                                formatExtension TEXT NOT NULL,
+                                moduleName TEXT NOT NULL,
+                                sizeBytes INTEGER NOT NULL,
+                                lastModified INTEGER NOT NULL,
+                                isFavorite INTEGER NOT NULL,
+                                previewSnippet TEXT NOT NULL,
+                                folderName TEXT NOT NULL,
+                                isTrashed INTEGER NOT NULL,
+                                trashedAt INTEGER,
+                                lastOpenedAt INTEGER NOT NULL,
+                                hiddenFromPreview INTEGER NOT NULL,
+                                isPinned INTEGER NOT NULL,
+                                manualOrder INTEGER NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL("CREATE TABLE IF NOT EXISTS notes (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL)")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS note_folders (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL)")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS note_labels (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL)")
+                        db.execSQL(
+                            """
+                            INSERT INTO documents VALUES (
+                                'doc-v6', 'Acta Guardada', 'acta.docx', '/tmp/acta.docx', 'docx', 'WRITER',
+                                2048, 1700000000000, 1, 'Resumen', 'Trabajo', 0, NULL, 1700000005000, 0, 1, 3
+                            )
+                            """.trimIndent()
+                        )
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        helper.writableDatabase.close()
+        helper.close()
+
+        val migratedDb = Room.databaseBuilder(context, NexoDeskDatabase::class.java, dbFile.absolutePath)
+            .addMigrations(*NexoDeskDatabase.ALL_MIGRATIONS)
+            .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val doc = migratedDb.documentDao().getById("doc-v6")
+            assertTrue(doc != null)
+            assertEquals("Acta Guardada", doc!!.title)
+            assertEquals("Trabajo", doc.folderName)
+            assertTrue(doc.isFavorite)
+            assertEquals(1700000005000L, doc.lastOpenedAt)
+
+            migratedDb.openHelper.writableDatabase.query(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('notes','note_folders','note_labels')"
+            ).use { cursor ->
+                assertEquals(0, cursor.count)
+            }
+        } finally {
+            migratedDb.close()
+            dbFile.delete()
         }
     }
 

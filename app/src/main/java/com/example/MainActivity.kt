@@ -60,13 +60,10 @@ import com.example.ui.browser.DocumentBrowserScreen
 import com.example.ui.browser.SettingsScreen
 import com.example.ui.browser.TemplatesScreen
 import com.example.ui.components.AppLockScreen
-import com.example.ui.components.DynamicMimeCreateDocumentContract
 import com.example.ui.editors.CalcEditorScreen
 import com.example.ui.editors.ImpressEditorScreen
 import com.example.ui.editors.PdfViewerScreen
 import com.example.ui.editors.WriterEditorScreen
-import com.example.ui.notes.NoteEditorScreen
-import com.example.ui.notes.NotesScreen
 import com.example.ui.pdf.PdfOrganizerScreen
 import com.example.ui.pdf.PdfToolsScreen
 import com.example.ui.scanner.DocumentScannerScreen
@@ -145,8 +142,6 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
     val editorZoomPercent by viewModel.editorZoomPercent.collectAsStateWithLifecycle()
     val openRibbonMenuIndex by viewModel.openRibbonMenuIndex.collectAsStateWithLifecycle()
     val pdfSearchState by viewModel.pdfSearchState.collectAsStateWithLifecycle()
-    val notesState by viewModel.notesState.collectAsStateWithLifecycle()
-    val activeEditingNote by viewModel.activeEditingNote.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingPdfImportCallback by remember { mutableStateOf<((DocumentEntity) -> Unit)?>(null) }
@@ -213,12 +208,6 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
             onUnlocked = { isSessionUnlocked = true }
         )
     } else {
-    val isDark = when (browserState.settings.themeMode) {
-        AppThemeMode.DARK -> true
-        AppThemeMode.LIGHT -> false
-        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
-    }
-
     Box(modifier = Modifier.fillMaxSize()) {
         when (val screen = activeScreen) {
             ActiveScreen.Browser -> {
@@ -268,129 +257,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onDeleteFolder = viewModel::deleteCustomFolder,
                     onMoveToFolder = viewModel::moveDocumentToFolder,
                     onRestoreFromTrash = viewModel::restoreFromTrash,
-                    onEmptyTrash = viewModel::emptyTrash,
-                    isDarkTheme = isDark,
-                    onOpenNotes = viewModel::navigateToNotes,
-                    onOpenNote = { note -> viewModel.openNoteEditor(note.id, returnTo = ActiveScreen.Browser) },
-                    onTogglePinDocument = viewModel::toggleDocumentPin,
-                    onTogglePinNote = viewModel::toggleNotePin,
-                    onMoveHomeItemStep = viewModel::moveBrowserHomeItemStep,
-                    onReorderHomeItems = viewModel::reorderBrowserHomeItems,
-                    onChangeNoteColor = { note, color -> viewModel.saveNote(note.copy(color = color), silent = true) },
-                    onToggleLabelOnNote = viewModel::toggleLabelOnNote,
-                    onCreateNoteLabel = { name, color -> viewModel.createNoteLabel(name, color) },
-                    onDeleteNoteLabel = viewModel::deleteNoteLabel,
-                    onMoveNoteToFolder = viewModel::moveNoteToFolder,
-                    onCreateNoteFolder = { name, parentId -> viewModel.createNoteFolder(name, parentId) },
-                    onArchiveNote = viewModel::setNoteArchived,
-                    onDuplicateNote = viewModel::duplicateNote,
-                    onShareNote = { note, asFile, asMd ->
-                        viewModel.buildNoteShareIntent(note, asFile, asMd) { chooser ->
-                            context.startActivity(chooser)
-                        }
-                    },
-                    onDeleteNoteToTrash = viewModel::moveNoteToTrash,
-                    onPostMessage = viewModel::postMessage
+                    onEmptyTrash = viewModel::emptyTrash
                 )
-            }
-
-            ActiveScreen.Notes -> {
-                NotesScreen(
-                    uiState = notesState,
-                    isDarkTheme = isDark,
-                    onBack = viewModel::navigateBackFromNotes,
-                    onSearchChange = viewModel::setNotesSearchQuery,
-                    onSelectSection = viewModel::setNotesSection,
-                    onSelectFolder = viewModel::setNotesFolder,
-                    onToggleLabelFilter = { lid -> viewModel.setNotesLabel(lid) },
-                    onSortChange = viewModel::setNotesSortOrder,
-                    onToggleGridView = viewModel::toggleNotesGridView,
-                    onOpenNote = { note -> viewModel.openNoteEditor(note.id, returnTo = ActiveScreen.Notes) },
-                    onCreateNote = { type, folderId, extUri, extFmt ->
-                        viewModel.createAndOpenNote(
-                            noteType = type,
-                            folderId = folderId,
-                            externalUri = extUri,
-                            externalFormat = extFmt,
-                            returnTo = ActiveScreen.Notes
-                        )
-                    },
-                    onCreateImageNoteFromUri = { uri, folderId, extUri, extFmt ->
-                        viewModel.importImageForNewOrExistingNote(
-                            uri = uri,
-                            folderId = folderId,
-                            externalUri = extUri,
-                            externalFormat = extFmt
-                        )
-                    },
-                    allocateCameraTempFile = viewModel::allocateNoteCameraTempFile,
-                    onTogglePin = viewModel::toggleNotePin,
-                    onChangeColor = { note, color -> viewModel.saveNote(note.copy(color = color), silent = true) },
-                    onToggleArchive = viewModel::setNoteArchived,
-                    onMoveNoteToFolder = viewModel::moveNoteToFolder,
-                    onDuplicateNote = viewModel::duplicateNote,
-                    onMoveNoteToTrash = viewModel::moveNoteToTrash,
-                    onRestoreNote = viewModel::restoreNoteFromTrash,
-                    onDeleteNotePermanently = viewModel::deleteNotePermanently,
-                    onEmptyTrashedNotes = viewModel::emptyTrashedNotes,
-                    onMoveNoteStep = viewModel::moveNoteStep,
-                    onReorderNotes = viewModel::reorderNotes,
-                    onCreateFolder = { name, parentId -> viewModel.createNoteFolder(name, parentId) },
-                    onRenameFolder = { fid, newName -> viewModel.renameNoteFolder(fid, newName) },
-                    onInspectFolderContents = viewModel::inspectNoteFolderContents,
-                    onDeleteFolder = viewModel::deleteNoteFolder,
-                    onCreateLabel = { name, color -> viewModel.createNoteLabel(name, color) },
-                    onToggleLabelOnNote = viewModel::toggleLabelOnNote,
-                    onDeleteLabel = viewModel::deleteNoteLabel,
-                    onShareNote = { note, asFile, asMd ->
-                        viewModel.buildNoteShareIntent(note, asFile, asMd) { chooser ->
-                            context.startActivity(chooser)
-                        }
-                    },
-                    onShowMessage = viewModel::postMessage
-                )
-            }
-
-            is ActiveScreen.NoteEditor -> {
-                val editing = activeEditingNote
-                if (editing != null) {
-                    NoteEditorScreen(
-                        note = editing,
-                        folders = notesState.folders,
-                        labels = notesState.labels,
-                        isDarkTheme = isDark,
-                        onSave = viewModel::saveNote,
-                        onDiscardBlank = viewModel::discardBlankNoteAndReturn,
-                        onBack = viewModel::navigateBackFromNoteEditor,
-                        onTogglePin = viewModel::toggleNotePin,
-                        onToggleArchive = viewModel::setNoteArchived,
-                        onShare = { note, asFile, asMd ->
-                            viewModel.buildNoteShareIntent(note, asFile, asMd) { chooser ->
-                                context.startActivity(chooser)
-                            }
-                        },
-                        onMoveToFolder = viewModel::moveNoteToFolder,
-                        onDuplicate = viewModel::duplicateNote,
-                        onMoveToTrash = viewModel::moveNoteToTrash,
-                        onRestore = viewModel::restoreNoteFromTrash,
-                        onDeletePermanently = viewModel::deleteNotePermanently,
-                        onCreateLabel = { name, color -> viewModel.createNoteLabel(name, color) },
-                        onDeleteLabel = viewModel::deleteNoteLabel,
-                        onCreateFolder = { name, parentId -> viewModel.createNoteFolder(name, parentId) },
-                        onLinkExternalUri = viewModel::linkNoteToExternalUri,
-                        onUnlinkExternalUri = viewModel::unlinkNoteExternalUri,
-                        onRenderDrawingPng = viewModel::renderNoteDrawingPng,
-                        onImportImageUri = { uri ->
-                            viewModel.importImageForNewOrExistingNote(uri = uri, existingNote = editing)
-                        },
-                        allocateCameraTempFile = viewModel::allocateNoteCameraTempFile,
-                        onShowMessage = viewModel::postMessage
-                    )
-                } else {
-                    LaunchedEffect(screen.noteId) {
-                        viewModel.navigateBackFromNoteEditor()
-                    }
-                }
             }
 
             ActiveScreen.Templates -> {
@@ -420,6 +288,11 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
             }
 
             ActiveScreen.Scanner -> {
+                val isDark = when (browserState.settings.themeMode) {
+                    AppThemeMode.DARK -> true
+                    AppThemeMode.LIGHT -> false
+                    AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+                }
                 DocumentScannerScreen(
                     isDarkTheme = isDark,
                     isSavingPdf = isSavingScanPdf,
@@ -509,6 +382,11 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
 
             is ActiveScreen.WriterEditor -> {
                 val doc = writerDoc
+                val isDark = when (browserState.settings.themeMode) {
+                    AppThemeMode.DARK -> true
+                    AppThemeMode.LIGHT -> false
+                    AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+                }
                 val toggleTheme = {
                     viewModel.setThemeMode(if (isDark) AppThemeMode.LIGHT else AppThemeMode.DARK)
                 }
@@ -568,6 +446,11 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
 
             is ActiveScreen.CalcEditor -> {
                 val wb = calcWorkbook
+                val isDark = when (browserState.settings.themeMode) {
+                    AppThemeMode.DARK -> true
+                    AppThemeMode.LIGHT -> false
+                    AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+                }
                 val toggleTheme = {
                     viewModel.setThemeMode(if (isDark) AppThemeMode.LIGHT else AppThemeMode.DARK)
                 }
@@ -627,6 +510,11 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
 
             is ActiveScreen.ImpressEditor -> {
                 val pres = impressPres
+                val isDark = when (browserState.settings.themeMode) {
+                    AppThemeMode.DARK -> true
+                    AppThemeMode.LIGHT -> false
+                    AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+                }
                 val toggleTheme = {
                     viewModel.setThemeMode(if (isDark) AppThemeMode.LIGHT else AppThemeMode.DARK)
                 }
@@ -682,6 +570,11 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
             }
 
             is ActiveScreen.PdfViewer -> {
+                val isDark = when (browserState.settings.themeMode) {
+                    AppThemeMode.DARK -> true
+                    AppThemeMode.LIGHT -> false
+                    AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+                }
                 val toggleTheme = {
                     viewModel.setThemeMode(if (isDark) AppThemeMode.LIGHT else AppThemeMode.DARK)
                 }
@@ -995,4 +888,18 @@ private fun SaveAsFormatPickerDialog(
             }
         }
     )
+}
+
+private class DynamicMimeCreateDocumentContract : ActivityResultContract<Pair<String, String>, Uri?>() {
+    override fun createIntent(context: Context, input: Pair<String, String>): Intent {
+        val (mimeType, suggestedName) = input
+        return Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(mimeType)
+            .putExtra(Intent.EXTRA_TITLE, suggestedName)
+    }
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Uri? {
+        return if (resultCode == Activity.RESULT_OK) intent?.data else null
+    }
 }

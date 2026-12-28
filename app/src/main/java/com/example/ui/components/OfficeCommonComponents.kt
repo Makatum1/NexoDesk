@@ -1,10 +1,5 @@
 package com.example.ui.components
 
-import android.app.Activity
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -356,22 +351,4 @@ fun AboutNexoDeskDialog(onDismiss: () -> Unit) {
             Button(onClick = onDismiss) { Text("Aceptar") }
         }
     )
-}
-
-/**
- * Contrato reutilizable para abrir la aplicación de Archivos del sistema (SAF)
- * solicitando nombre sugerido y MIME exacto.
- */
-class DynamicMimeCreateDocumentContract : ActivityResultContract<Pair<String, String>, Uri?>() {
-    override fun createIntent(context: Context, input: Pair<String, String>): Intent {
-        val (mimeType, suggestedName) = input
-        return Intent(Intent.ACTION_CREATE_DOCUMENT)
-            .addCategory(Intent.CATEGORY_OPENABLE)
-            .setType(mimeType)
-            .putExtra(Intent.EXTRA_TITLE, suggestedName)
-    }
-
-    override fun parseResult(resultCode: Int, intent: Intent?): Uri? {
-        return if (resultCode == Activity.RESULT_OK) intent?.data else null
-    }
 }

@@ -12,10 +12,6 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
-import com.example.data.notes.NoteEntity
-import com.example.data.notes.NoteFolderEntity
-import com.example.data.notes.NoteLabelEntity
-import com.example.data.notes.NotesDao
 import com.example.model.DocumentFormat
 import com.example.model.OfficeModule
 import kotlinx.coroutines.flow.Flow
@@ -36,9 +32,7 @@ data class DocumentEntity(
     val isTrashed: Boolean = false,
     val trashedAt: Long? = null,
     val lastOpenedAt: Long = 0L,
-    val hiddenFromPreview: Boolean = false,
-    val isPinned: Boolean = false,
-    val manualOrder: Int = 0
+    val hiddenFromPreview: Boolean = false
 ) {
     val format: DocumentFormat
         get() = DocumentFormat.fromExtension(formatExtension)
@@ -88,12 +82,6 @@ interface DocumentDao {
     @Query("UPDATE documents SET hiddenFromPreview = 1 WHERE isTrashed = 0 AND LOWER(TRIM(title)) = LOWER(TRIM(:title)) AND LOWER(formatExtension) = LOWER(:ext)")
     suspend fun hideGroupFromPreview(title: String, ext: String)
 
-    @Query("UPDATE documents SET isPinned = :pinned WHERE id = :id")
-    suspend fun setPinned(id: String, pinned: Boolean)
-
-    @Query("UPDATE documents SET manualOrder = :manualOrder WHERE id = :id")
-    suspend fun setManualOrder(id: String, manualOrder: Int)
-
     @Query("SELECT * FROM documents WHERE isTrashed = 1")
     suspend fun getTrashed(): List<DocumentEntity>
 
@@ -101,19 +89,9 @@ interface DocumentDao {
     suspend fun deleteById(id: String)
 }
 
-@Database(
-    entities = [
-        DocumentEntity::class,
-        NoteEntity::class,
-        NoteFolderEntity::class,
-        NoteLabelEntity::class
-    ],
-    version = 6,
-    exportSchema = false
-)
+@Database(entities = [DocumentEntity::class], version = 4, exportSchema = false)
 abstract class NexoDeskDatabase : RoomDatabase() {
     abstract fun documentDao(): DocumentDao
-    abstract fun notesDao(): NotesDao
 
     companion object {
         @Volatile
@@ -139,63 +117,64 @@ abstract class NexoDeskDatabase : RoomDatabase() {
             }
         }
 
-        private val MIGRATION_4_5 = object : Migration(4, 5) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE documents ADD COLUMN isPinned INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE documents ADD COLUMN manualOrder INTEGER NOT NULL DEFAULT 0")
-                db.execSQL(
-                    """
-                    CREATE TABLE IF NOT EXISTS notes (
-                        id TEXT NOT NULL PRIMARY KEY,
-                        title TEXT NOT NULL,
-                        body TEXT NOT NULL,
-                        checklistJson TEXT NOT NULL,
-                        noteType TEXT NOT NULL,
-                        colorName TEXT NOT NULL,
-                        labelIdsJson TEXT NOT NULL,
-                        folderId TEXT,
-                        attachmentPath TEXT,
-                        drawingStrokesJson TEXT NOT NULL,
-                        isPinned INTEGER NOT NULL,
-                        isArchived INTEGER NOT NULL,
-                        isTrashed INTEGER NOT NULL,
-                        trashedAt INTEGER,
-                        manualOrder INTEGER NOT NULL,
-                        createdAt INTEGER NOT NULL,
-                        updatedAt INTEGER NOT NULL
-                    )
-                    """.trimIndent()
+        private fun rebuildDocumentsAndDropNotesTables(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS documents_v4 (
+                    id TEXT NOT NULL PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    fileName TEXT NOT NULL,
+                    filePath TEXT NOT NULL,
+                    formatExtension TEXT NOT NULL,
+                    moduleName TEXT NOT NULL,
+                    sizeBytes INTEGER NOT NULL,
+                    lastModified INTEGER NOT NULL,
+                    isFavorite INTEGER NOT NULL,
+                    previewSnippet TEXT NOT NULL,
+                    folderName TEXT NOT NULL,
+                    isTrashed INTEGER NOT NULL,
+                    trashedAt INTEGER,
+                    lastOpenedAt INTEGER NOT NULL,
+                    hiddenFromPreview INTEGER NOT NULL
                 )
-                db.execSQL(
-                    """
-                    CREATE TABLE IF NOT EXISTS note_folders (
-                        id TEXT NOT NULL PRIMARY KEY,
-                        name TEXT NOT NULL,
-                        parentId TEXT,
-                        createdAt INTEGER NOT NULL
-                    )
-                    """.trimIndent()
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                INSERT INTO documents_v4 (
+                    id, title, fileName, filePath, formatExtension, moduleName,
+                    sizeBytes, lastModified, isFavorite, previewSnippet,
+                    folderName, isTrashed, trashedAt, lastOpenedAt, hiddenFromPreview
                 )
-                db.execSQL(
-                    """
-                    CREATE TABLE IF NOT EXISTS note_labels (
-                        id TEXT NOT NULL PRIMARY KEY,
-                        name TEXT NOT NULL,
-                        colorName TEXT NOT NULL,
-                        createdAt INTEGER NOT NULL
-                    )
-                    """.trimIndent()
-                )
-            }
+                SELECT
+                    id, title, fileName, filePath, formatExtension, moduleName,
+                    sizeBytes, lastModified, isFavorite, previewSnippet,
+                    folderName, isTrashed, trashedAt, lastOpenedAt, hiddenFromPreview
+                FROM documents
+                """.trimIndent()
+            )
+            db.execSQL("DROP TABLE documents")
+            db.execSQL("ALTER TABLE documents_v4 RENAME TO documents")
+            db.execSQL("DROP TABLE IF EXISTS notes")
+            db.execSQL("DROP TABLE IF EXISTS note_folders")
+            db.execSQL("DROP TABLE IF EXISTS note_labels")
         }
 
-        private val MIGRATION_5_6 = object : Migration(5, 6) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE notes ADD COLUMN externalUri TEXT")
-                db.execSQL("ALTER TABLE notes ADD COLUMN externalFormat TEXT")
-                db.execSQL("ALTER TABLE notes ADD COLUMN externalDisplayName TEXT")
-            }
+        private val MIGRATION_5_4 = object : Migration(5, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) = rebuildDocumentsAndDropNotesTables(db)
         }
+
+        private val MIGRATION_6_4 = object : Migration(6, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) = rebuildDocumentsAndDropNotesTables(db)
+        }
+
+        internal val ALL_MIGRATIONS = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_5_4,
+            MIGRATION_6_4
+        )
 
         fun getInstance(context: Context): NexoDeskDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -204,7 +183,7 @@ abstract class NexoDeskDatabase : RoomDatabase() {
                     NexoDeskDatabase::class.java,
                     "nexodesk_documents.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(*ALL_MIGRATIONS)
                     .build()
                     .also { INSTANCE = it }
             }
