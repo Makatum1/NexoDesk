@@ -4,7 +4,8 @@
 
 Cada vez que se realice cualquier cambio o modificación en la aplicación y se vaya a dar por finalizada la tarea, se debe ejecutar OBLIGATORIAMENTE la siguiente secuencia de 4 pasos:
 
-1. **Revisión de las modificaciones realizadas**: Comprobar el diff de cambios, validar la compilación sin errores ni advertencias y ejecutar los tests unitarios (`./gradlew testDebugUnitTest`) asegurando que todo funcione limpiamente y sin regresiones.
+1. **Revisión de las modificaciones realizadas**: Comprobar el diff de cambios, validar la compilación sin errores ni advertencias y ejecutar **solo los tests unitarios/UI correspondientes a lo modificado** (`./gradlew testDebugUnitTest --tests "com.example.<TestAfectado>"`), evitando lanzar la suite completa ni `lintDebug` en cada cambio para agilizar la entrega.
+   - **Test completo mensual automático**: La suite completa (`./gradlew testDebugUnitTest lintDebug`) se ejecuta automáticamente **una vez al mes** (el día 1 de cada mes mediante [monthly-full-tests.yml](.github/workflows/monthly-full-tests.yml) en GitHub Actions, o manualmente cuando se solicite).
 2. **Creación del APK y ZIP en el lugar y nombre correspondiente**: Generar el nuevo APK firmado en Release y el archivo ZIP del código fuente listo para compilar con Google/Android Studio (`./gradlew assembleRelease`), verificando que siempre se llamen `NexoDesk.apk` y `NexoDesk.zip`, usen versionado automático `YY.MM.DD` (`versionCode = yyMMdd`, `versionName = "yy.MM.dd"`), y se guarden/sobreescriban por defecto en:
    `C:\Users\perez\Desktop\basura\Aplicaciones\NexoDesk\NexoDesk.apk`
    `C:\Users\perez\Desktop\basura\Aplicaciones\NexoDesk\NexoDesk.zip`
