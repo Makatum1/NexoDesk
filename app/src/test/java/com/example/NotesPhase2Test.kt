@@ -8,6 +8,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -280,6 +281,64 @@ class NotesPhase2Test {
         composeRule.onAllNodesWithContentDescription("Más opciones").assertCountEquals(0)
         composeRule.onNodeWithTag("note_card_n1").performTouchInput { longClick() }
         composeRule.onNodeWithTag("notes_selection_count").assertIsDisplayed()
+        composeRule.onNodeWithTag("notes_sel_trash").assertIsDisplayed()
+        composeRule.onNodeWithTag("notes_sel_pin").assertIsDisplayed()
+        val trashBounds = composeRule.onNodeWithTag("notes_sel_trash").fetchSemanticsNode().boundsInRoot
+        val pinBounds = composeRule.onNodeWithTag("notes_sel_pin").fetchSemanticsNode().boundsInRoot
+        assertTrue(trashBounds.left < pinBounds.left)
         composeRule.onNodeWithTag("notes_sel_more").assertIsDisplayed()
+        composeRule.onNodeWithTag("notes_sel_more").performClick()
+        composeRule.onNodeWithText("Mover a carpeta").assertIsDisplayed()
+        composeRule.onNodeWithText("Mover a papelera").assertDoesNotExist()
+    }
+
+    @Test
+    fun `notes fab opens Lista and Nota speed dial options`() {
+        val openedTypes = mutableListOf<com.example.model.notes.NoteType>()
+        composeRule.setContent {
+            NexoDeskTheme(themeMode = AppThemeMode.LIGHT) {
+                NotesScreen(
+                    uiState = NotesUiState(visibleNotes = emptyList()),
+                    isDarkTheme = false,
+                    onBack = {},
+                    onSectionChange = {},
+                    onFolderFilterChange = {},
+                    onLabelFilterChange = {},
+                    onOnlyUnlocatedChange = {},
+                    onSearchQueryChange = {},
+                    onToggleViewMode = {},
+                    onSaveNote = { _, _, _, _, _, _ -> },
+                    onTogglePin = {},
+                    onToggleArchive = {},
+                    onTrashNote = {},
+                    onRestoreNote = {},
+                    onDeleteNotePermanently = {},
+                    onEmptyTrash = {},
+                    onCreateFolder = {},
+                    onRenameFolder = { _, _ -> },
+                    onDeleteFolder = { _, _ -> },
+                    onCreateLabel = {},
+                    onRenameLabel = { _, _ -> },
+                    onDeleteLabel = {},
+                    onOpenFullEditor = { _, type -> openedTypes.add(type) }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("notes_create_fab").performClick()
+        composeRule.onNodeWithTag("notes_create_checklist").assertIsDisplayed()
+        composeRule.onNodeWithTag("notes_create_text").assertIsDisplayed()
+        composeRule.onNodeWithTag("notes_create_checklist").performClick()
+
+        composeRule.onNodeWithTag("notes_create_fab").performClick()
+        composeRule.onNodeWithTag("notes_create_text").performClick()
+
+        assertEquals(
+            listOf(
+                com.example.model.notes.NoteType.CHECKLIST,
+                com.example.model.notes.NoteType.TEXT
+            ),
+            openedTypes
+        )
     }
 }

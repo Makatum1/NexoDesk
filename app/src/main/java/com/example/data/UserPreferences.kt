@@ -41,7 +41,9 @@ data class UserSettings(
     val appLockEnabled: Boolean = false,
     val appLockPinHash: String = "",
     val useBiometricUnlock: Boolean = true,
-    val dismissedNoteLocationIds: Set<String> = emptySet()
+    val dismissedNoteLocationIds: Set<String> = emptySet(),
+    val defaultNotesFolderUri: String? = null,
+    val defaultNotesFolderName: String? = null
 ) {
     val isGridView: Boolean
         get() = viewMode == DocumentViewMode.GRID
@@ -63,6 +65,8 @@ class UserPreferencesRepository(private val context: Context) {
         val APP_LOCK_PIN_HASH = stringPreferencesKey("app_lock_pin_hash")
         val USE_BIOMETRIC_UNLOCK = booleanPreferencesKey("use_biometric_unlock")
         val DISMISSED_NOTE_LOC_IDS_JSON = stringPreferencesKey("dismissed_note_loc_ids_json")
+        val DEFAULT_NOTES_FOLDER_URI = stringPreferencesKey("default_notes_folder_uri")
+        val DEFAULT_NOTES_FOLDER_NAME = stringPreferencesKey("default_notes_folder_name")
     }
 
     val settings: Flow<UserSettings> = context.nexoDeskDataStore.data.map { prefs ->
@@ -88,7 +92,9 @@ class UserPreferencesRepository(private val context: Context) {
             appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
             appLockPinHash = prefs[Keys.APP_LOCK_PIN_HASH] ?: "",
             useBiometricUnlock = prefs[Keys.USE_BIOMETRIC_UNLOCK] ?: true,
-            dismissedNoteLocationIds = decodeStringList(prefs[Keys.DISMISSED_NOTE_LOC_IDS_JSON]).toSet()
+            dismissedNoteLocationIds = decodeStringList(prefs[Keys.DISMISSED_NOTE_LOC_IDS_JSON]).toSet(),
+            defaultNotesFolderUri = prefs[Keys.DEFAULT_NOTES_FOLDER_URI]?.takeIf { it.isNotBlank() },
+            defaultNotesFolderName = prefs[Keys.DEFAULT_NOTES_FOLDER_NAME]?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -130,6 +136,18 @@ class UserPreferencesRepository(private val context: Context) {
             if (noteId !in current) {
                 current.add(noteId)
                 prefs[Keys.DISMISSED_NOTE_LOC_IDS_JSON] = encodeStringList(current)
+            }
+        }
+    }
+
+    suspend fun setDefaultNotesFolder(uri: String?, name: String?) {
+        context.nexoDeskDataStore.edit { prefs ->
+            if (uri.isNullOrBlank()) {
+                prefs.remove(Keys.DEFAULT_NOTES_FOLDER_URI)
+                prefs.remove(Keys.DEFAULT_NOTES_FOLDER_NAME)
+            } else {
+                prefs[Keys.DEFAULT_NOTES_FOLDER_URI] = uri
+                prefs[Keys.DEFAULT_NOTES_FOLDER_NAME] = name?.takeIf { it.isNotBlank() } ?: "Carpeta seleccionada"
             }
         }
     }

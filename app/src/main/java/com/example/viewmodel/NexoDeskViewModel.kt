@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.first
 import com.example.data.DocumentEntity
 import com.example.data.DocumentRepository
 import com.example.data.NexoDeskDatabase
@@ -2253,6 +2254,125 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
                 navigateAfterNoteEditor()
             }
         }
+    }
+
+    private var pendingNoteLocationRequest: Pair<com.example.model.notes.NoteModel, Boolean>? = null
+
+    fun setPendingNoteLocationRequest(note: com.example.model.notes.NoteModel?, exitAfter: Boolean = false) {
+        pendingNoteLocationRequest = if (note != null) note to exitAfter else null
+    }
+
+    fun consumePendingNoteLocationRequest(): Pair<com.example.model.notes.NoteModel, Boolean>? {
+        val req = pendingNoteLocationRequest
+        pendingNoteLocationRequest = null
+        return req
+    }
+
+    fun saveNoteToDefaultFolder(
+        noteId: String,
+        exitEditorAfterSave: Boolean = true,
+        onFallbackPickFolder: (com.example.model.notes.NoteModel) -> Unit
+    ) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val current = _activeNote.value?.takeIf { it.id == noteId }
+                ?: notesRepository.getNoteById(noteId)
+                ?: return@launch
+            val prefs = preferences.settings.first()
+            val treeUriStr = prefs.defaultNotesFolderUri
+            val treeUri = treeUriStr?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+            if (treeUri == null) {
+                onFallbackPickFolder(current)
+                return@launch
+            }
+            val savedOk = createAndWriteNoteInTree(ctx, current, treeUri, prefs.defaultNotesFolderName, exitEditorAfterSave)
+            if (!savedOk) {
+                preferences.setDefaultNotesFolder(null, null)
+                _snackbarMessage.value = "No se pudo escribir en la carpeta por defecto. Elige una nueva ubicación."
+                onFallbackPickFolder(current)
+            }
+        }
+    }
+
+    fun saveNoteToPickedTreeFolder(
+        noteId: String,
+        treeUri: android.net.Uri,
+        folderDisplayName: String?,
+        exitEditorAfterSave: Boolean = true
+    ) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val current = _activeNote.value?.takeIf { it.id == noteId }
+                ?: notesRepository.getNoteById(noteId)
+                ?: return@launch
+            val cleanFolderName = folderDisplayName?.takeIf { it.isNotBlank() } ?: treeUri.lastPathSegment ?: "Carpeta de notas"
+            preferences.setDefaultNotesFolder(treeUri.toString(), cleanFolderName)
+            val savedOk = createAndWriteNoteInTree(ctx, current, treeUri, cleanFolderName, exitEditorAfterSave)
+            if (!savedOk) {
+                _snackbarMessage.value = "No se pudo guardar la nota en «$cleanFolderName»"
+            }
+        }
+    }
+
+    private suspend fun createAndWriteNoteInTree(
+        ctx: Application,
+        current: com.example.model.notes.NoteModel,
+        treeUri: android.net.Uri,
+        folderDisplayName: String?,
+        exitEditorAfterSave: Boolean
+    ): Boolean {
+        val toSave = if (!current.isCompletelyEmpty() || !current.isUnlocated) {
+            notesRepository.saveNote(current)
+        } else {
+            current
+        }
+        val safeTitle = toSave.effectiveTitle()
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .ifBlank { "Nota" }
+            .take(40)
+        val fileName = "$safeTitle.nxn"
+        val createdUri = withContext(Dispatchers.IO) {
+            runCatching {
+                val docTreeUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(
+                    treeUri,
+                    android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+                )
+                android.provider.DocumentsContract.createDocument(
+                    ctx.contentResolver,
+                    docTreeUri,
+                    com.example.engine.notes.NoteNxnCodec.MIME_NXN,
+                    fileName
+                )
+            }.getOrNull()
+        } ?: return false
+
+        val folderName = notesRepository.getAllFoldersSnapshot()
+            .firstOrNull { it.id == toSave.folderId }?.name
+        val res = com.example.engine.notes.NoteNxnCodec.relocateNoteToNewUri(
+            context = ctx,
+            note = toSave,
+            oldUriString = toSave.savedFileUri,
+            newUri = createdUri,
+            newDisplayName = fileName,
+            folderName = folderName
+        )
+        if (!res.success || res.newUriString.isNullOrBlank()) {
+            return false
+        }
+        notesRepository.updateNoteSavedLocation(toSave.id, res.newUriString, res.displayName)
+        if (_activeNote.value?.id == toSave.id) {
+            _activeNote.value = _activeNote.value?.copy(
+                savedFileUri = res.newUriString,
+                savedDisplayName = res.displayName
+            )
+        }
+        val targetLabel = folderDisplayName?.takeIf { it.isNotBlank() } ?: res.displayName ?: fileName
+        _snackbarMessage.value = "Guardada en «$targetLabel»"
+        if (exitEditorAfterSave && _activeScreen.value is ActiveScreen.NoteEditor) {
+            clearActiveNoteState()
+            navigateAfterNoteEditor()
+        }
+        return true
     }
 
     fun onNoteSafPickerCancelled(noteId: String, exitEditorAfterCancel: Boolean) {

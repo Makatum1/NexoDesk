@@ -73,6 +73,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
@@ -201,6 +202,8 @@ fun NotesScreen(
     var folderDeleteTarget by remember { mutableStateOf<NoteFolder?>(null) }
     var editorTarget by remember { mutableStateOf<NoteModel?>(null) }
     var isCreatingNew by remember { mutableStateOf(false) }
+    var fabExpanded by remember { mutableStateOf(false) }
+    BackHandler(enabled = fabExpanded) { fabExpanded = false }
 
     val activeContextFolder = uiState.contextMenuFolder ?: localContextFolder
     val openFolderSheet: (NoteFolder) -> Unit = { folder ->
@@ -291,13 +294,26 @@ fun NotesScreen(
                                 Icon(Icons.Filled.Delete, contentDescription = "Eliminar definitivamente", tint = MaterialTheme.colorScheme.error)
                             }
                         } else {
+                            IconButton(
+                                onClick = {
+                                    onTrashNotesBatch(selectedIds)
+                                    selectedIds = emptySet()
+                                },
+                                modifier = Modifier.size(40.dp).testTag("notes_sel_trash")
+                            ) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = "Mover a papelera",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
                             val allPinned = selectedNotes.all { it.isPinned }
                             IconButton(
                                 onClick = {
                                     onSetPinnedBatch(selectedIds, !allPinned)
                                     selectedIds = emptySet()
                                 },
-                                modifier = Modifier.testTag("notes_sel_pin")
+                                modifier = Modifier.size(40.dp).testTag("notes_sel_pin")
                             ) {
                                 Icon(
                                     Icons.Filled.PushPin,
@@ -312,27 +328,27 @@ fun NotesScreen(
                                         selectedIds = emptySet()
                                         onEditNoteReminder(single)
                                     },
-                                    modifier = Modifier.testTag("notes_sel_reminder")
+                                    modifier = Modifier.size(40.dp).testTag("notes_sel_reminder")
                                 ) {
                                     Icon(Icons.Filled.NotificationsNone, contentDescription = "Recordatorio")
                                 }
                             }
                             IconButton(
                                 onClick = { showAppearanceDialog = true },
-                                modifier = Modifier.testTag("notes_sel_color")
+                                modifier = Modifier.size(40.dp).testTag("notes_sel_color")
                             ) {
                                 Icon(Icons.Filled.Palette, contentDescription = "Color y fondo")
                             }
                             IconButton(
                                 onClick = { showLabelsAssignDialog = true },
-                                modifier = Modifier.testTag("notes_sel_labels")
+                                modifier = Modifier.size(40.dp).testTag("notes_sel_labels")
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Label, contentDescription = "Etiquetas")
                             }
                             Box {
                                 IconButton(
                                     onClick = { showSelectionMenu = true },
-                                    modifier = Modifier.testTag("notes_sel_more")
+                                    modifier = Modifier.size(40.dp).testTag("notes_sel_more")
                                 ) {
                                     Icon(Icons.Filled.MoreVert, contentDescription = "Más opciones")
                                 }
@@ -393,18 +409,6 @@ fun NotesScreen(
                                         onClick = {
                                             showSelectionMenu = false
                                             onSetArchivedBatch(selectedIds, !allArchived)
-                                            selectedIds = emptySet()
-                                        }
-                                    )
-                                    HorizontalDivider()
-                                    DropdownMenuItem(
-                                        text = { Text("Mover a papelera", color = MaterialTheme.colorScheme.error) },
-                                        leadingIcon = {
-                                            Icon(Icons.Filled.Delete, null, tint = MaterialTheme.colorScheme.error)
-                                        },
-                                        onClick = {
-                                            showSelectionMenu = false
-                                            onTrashNotesBatch(selectedIds)
                                             selectedIds = emptySet()
                                         }
                                     )
@@ -547,21 +551,63 @@ fun NotesScreen(
         },
         floatingActionButton = {
             if (uiState.section != NoteSection.TRASH && !selectionMode) {
-                FloatingActionButton(
-                    onClick = {
-                        if (onOpenFullEditor != null) {
-                            onOpenFullEditor(null, NoteType.TEXT)
-                        } else {
-                            editorTarget = null
-                            isCreatingNew = true
-                        }
-                    },
-                    containerColor = NexoOrange,
-                    contentColor = Color.White,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.testTag("notes_create_fab")
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Filled.Add, contentDescription = "Nueva nota")
+                    AnimatedVisibility(visible = fabExpanded) {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            ExtendedFloatingActionButton(
+                                onClick = {
+                                    fabExpanded = false
+                                    if (onOpenFullEditor != null) {
+                                        onOpenFullEditor(null, NoteType.CHECKLIST)
+                                    } else {
+                                        editorTarget = NoteModel(type = NoteType.CHECKLIST)
+                                        isCreatingNew = true
+                                    }
+                                },
+                                icon = { Icon(Icons.Filled.Checklist, contentDescription = null) },
+                                text = { Text("Lista") },
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.testTag("notes_create_checklist")
+                            )
+                            ExtendedFloatingActionButton(
+                                onClick = {
+                                    fabExpanded = false
+                                    if (onOpenFullEditor != null) {
+                                        onOpenFullEditor(null, NoteType.TEXT)
+                                    } else {
+                                        editorTarget = null
+                                        isCreatingNew = true
+                                    }
+                                },
+                                icon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                text = { Text("Nota") },
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.testTag("notes_create_text")
+                            )
+                        }
+                    }
+                    FloatingActionButton(
+                        onClick = { fabExpanded = !fabExpanded },
+                        containerColor = NexoOrange,
+                        contentColor = Color.White,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.testTag("notes_create_fab")
+                    ) {
+                        Icon(
+                            if (fabExpanded) Icons.Filled.Close else Icons.Filled.Add,
+                            contentDescription = if (fabExpanded) "Cerrar menú" else "Nueva nota"
+                        )
+                    }
                 }
             }
         }

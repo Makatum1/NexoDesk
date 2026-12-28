@@ -177,6 +177,7 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
     var pendingOpenExpectedModule by remember { mutableStateOf<OfficeModule?>(null) }
     var saveAsPickerEntity by remember { mutableStateOf<DocumentEntity?>(null) }
     var pendingNoteLocationRequest by remember { mutableStateOf<Pair<com.example.model.notes.NoteModel, Boolean>?>(null) }
+    var noteDefaultLocationPrompt by remember { mutableStateOf<Pair<com.example.model.notes.NoteModel, Boolean>?>(null) }
     var activeDrawingTarget by remember { mutableStateOf<Pair<String, com.example.model.notes.NoteAttachment?>?>(null) }
     var reminderDialogTarget by remember { mutableStateOf<com.example.model.notes.NoteModel?>(null) }
     var pendingCameraPhotoFile by remember { mutableStateOf<File?>(null) }
@@ -333,6 +334,38 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
             .take(40)
         pendingNoteLocationRequest = noteTarget to exitAfter
         noteLocationSafLauncher.launch(com.example.engine.notes.NoteNxnCodec.MIME_NXN to "$safeName.nxn")
+    }
+
+    val noteFolderTreeSafLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        val req = viewModel.consumePendingNoteLocationRequest()
+        if (req != null) {
+            if (treeUri != null) {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        treeUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    )
+                }
+                val folderName = resolveSafDisplayName(context, treeUri)
+                    ?: treeUri.lastPathSegment?.substringAfterLast(':')?.substringAfterLast('/')
+                    ?: "Carpeta de notas"
+                viewModel.saveNoteToPickedTreeFolder(
+                    noteId = req.first.id,
+                    treeUri = treeUri,
+                    folderDisplayName = folderName,
+                    exitEditorAfterSave = req.second
+                )
+            } else {
+                viewModel.onNoteSafPickerCancelled(req.first.id, exitEditorAfterCancel = req.second)
+            }
+        }
+    }
+
+    val launchNoteFolderTreePicker: (com.example.model.notes.NoteModel, Boolean) -> Unit = { noteTarget, exitAfter ->
+        viewModel.setPendingNoteLocationRequest(noteTarget, exitAfter)
+        noteFolderTreeSafLauncher.launch(null)
     }
 
     val openDocumentLauncher = rememberLauncherForActivityResult(
@@ -591,7 +624,11 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         onFlushAutoSave = viewModel::flushActiveNoteAutoSave,
                         onRequestExit = {
                             viewModel.requestExitNoteEditor { noteNeedingPath ->
-                                launchNoteSafPicker(noteNeedingPath, true)
+                                if (!browserState.settings.defaultNotesFolderUri.isNullOrBlank()) {
+                                    noteDefaultLocationPrompt = noteNeedingPath to true
+                                } else {
+                                    launchNoteFolderTreePicker(noteNeedingPath, true)
+                                }
                             }
                         },
                         onRelocateFile = {
@@ -1235,6 +1272,57 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     sendNoteDialogTarget = null
                     viewModel.buildNoteShareChooser(targetNote, chosenFormat) { chooser ->
                         context.startActivity(chooser)
+                    }
+                }
+            )
+        }
+
+        noteDefaultLocationPrompt?.let { (targetNote, exitAfter) ->
+            val defaultName = browserState.settings.defaultNotesFolderName ?: "Ubicación por defecto"
+            AlertDialog(
+                onDismissRequest = {
+                    noteDefaultLocationPrompt = null
+                    viewModel.onNoteSafPickerCancelled(targetNote.id, exitEditorAfterCancel = exitAfter)
+                },
+                title = { Text("Ubicar nota") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "¿Quieres guardar «${targetNote.effectiveTitle()}» en el mismo sitio por defecto ($defaultName) o elegir una nueva ubicación?"
+                        )
+                        TextButton(
+                            onClick = {
+                                noteDefaultLocationPrompt = null
+                                viewModel.onNoteSafPickerCancelled(targetNote.id, exitEditorAfterCancel = exitAfter)
+                            }
+                        ) {
+                            Text("Dejar en «Sin ubicar»")
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            noteDefaultLocationPrompt = null
+                            viewModel.saveNoteToDefaultFolder(
+                                noteId = targetNote.id,
+                                exitEditorAfterSave = exitAfter
+                            ) { fallbackNote ->
+                                launchNoteFolderTreePicker(fallbackNote, exitAfter)
+                            }
+                        }
+                    ) {
+                        Text("Mismo sitio por defecto")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            noteDefaultLocationPrompt = null
+                            launchNoteFolderTreePicker(targetNote, exitAfter)
+                        }
+                    ) {
+                        Text("Nueva ubicación")
                     }
                 }
             )

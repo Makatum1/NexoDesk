@@ -161,4 +161,24 @@ class NotesViewModelFlowTest {
             settingsJob.cancel()
         }
     }
+
+    @Test
+    fun `first note has no default folder and pending location request is preserved`() {
+        val vm = NexoDeskViewModel(context.applicationContext as Application)
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val settingsJob = scope.launch { vm.settingsFlow.collect {} }
+        try {
+            assertNull(vm.settingsFlow.value.defaultNotesFolderUri)
+            vm.openNoteEditor(null, NoteType.CHECKLIST)
+            waitUntilMain { vm.activeNote.value != null }
+            val note = vm.activeNote.value!!
+            vm.setPendingNoteLocationRequest(note, exitAfter = true)
+            val consumed = vm.consumePendingNoteLocationRequest()
+            assertEquals(note.id, consumed?.first?.id)
+            assertEquals(true, consumed?.second)
+            assertNull(vm.consumePendingNoteLocationRequest())
+        } finally {
+            settingsJob.cancel()
+        }
+    }
 }
