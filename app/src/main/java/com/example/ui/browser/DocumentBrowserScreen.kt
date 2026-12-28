@@ -176,6 +176,7 @@ fun DocumentBrowserScreen(
     onOpenPdfEdit: (DocumentEntity) -> Unit = {},
     onOpenTemplates: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenNotes: () -> Unit = {},
     onToggleFavorite: (DocumentEntity) -> Unit,
     onRenameDocument: (DocumentEntity, String) -> Unit,
     onDuplicateDocument: (DocumentEntity) -> Unit,
@@ -248,6 +249,25 @@ fun DocumentBrowserScreen(
                         onFilterChange(DocumentFilter.TRASH)
                         scope.launch { drawerState.close() }
                     }
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
+                NavigationDrawerItem(
+                    label = { Text("Notas", fontWeight = FontWeight.SemiBold) },
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        onOpenNotes()
+                    },
+                    icon = {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_nexo_note),
+                            contentDescription = null,
+                            tint = NexoOrange
+                        )
+                    },
+                    modifier = Modifier
+                        .padding(NavigationDrawerItemDefaults.ItemPadding)
+                        .testTag("drawer_notes_item")
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
                 Row(
@@ -456,7 +476,8 @@ fun DocumentBrowserScreen(
                             if (!showSearchBar) onSearchChange("")
                         },
                         onSortChange = onSortChange,
-                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onOpenFolders = { scope.launch { drawerState.open() } },
+                        onOpenNotes = onOpenNotes,
                         onOpenTemplates = onOpenTemplates,
                         onOpenFromDevice = onOpenFromDevice,
                         onCreateFolder = { showCreateFolderDialog = true },
@@ -506,6 +527,16 @@ fun DocumentBrowserScreen(
                             }
                         },
                         actions = {
+                            IconButton(
+                                onClick = onOpenNotes,
+                                modifier = Modifier.testTag("list_notes_button")
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_nexo_note),
+                                    contentDescription = "Abrir Notas",
+                                    tint = NexoOrange
+                                )
+                            }
                             IconButton(
                                 onClick = {
                                     showSearchBar = !showSearchBar
@@ -1279,7 +1310,8 @@ private fun GridPillTopBar(
     onToggleGridView: () -> Unit,
     onToggleSearch: () -> Unit,
     onSortChange: (DocumentSortOrder) -> Unit,
-    onOpenDrawer: () -> Unit,
+    onOpenFolders: () -> Unit,
+    onOpenNotes: () -> Unit,
     onOpenTemplates: () -> Unit,
     onOpenFromDevice: () -> Unit,
     onCreateFolder: () -> Unit,
@@ -1322,7 +1354,7 @@ private fun GridPillTopBar(
                 }
             }
 
-            Box {
+            Box(modifier = Modifier.weight(1f, fill = false)) {
                 Surface(
                     onClick = { locationMenuExpanded = true },
                     shape = RoundedCornerShape(50),
@@ -1394,6 +1426,25 @@ private fun GridPillTopBar(
                     }
                 }
             }
+
+            Surface(
+                onClick = onOpenNotes,
+                shape = CircleShape,
+                color = NexoOrange.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, NexoOrange.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .size(38.dp)
+                    .testTag("vista_previa_notes_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_nexo_note),
+                        contentDescription = "Abrir Notas",
+                        tint = NexoOrange,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
         }
 
         Surface(
@@ -1456,7 +1507,7 @@ private fun GridPillTopBar(
                         DropdownMenuItem(
                             text = { Text("Carpetas y menú") },
                             leadingIcon = { Icon(Icons.Filled.Menu, contentDescription = null) },
-                            onClick = { moreMenuExpanded = false; onOpenDrawer() }
+                            onClick = { moreMenuExpanded = false; onOpenFolders() }
                         )
                         DropdownMenuItem(
                             text = { Text("Nueva carpeta") },

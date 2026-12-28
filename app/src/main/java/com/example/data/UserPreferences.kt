@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.notes.NoteViewMode
 import com.example.ui.theme.AppThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -34,6 +35,7 @@ data class UserSettings(
     val authorName: String = "Usuario de NexoDesk",
     val viewMode: DocumentViewMode = DocumentViewMode.LIST,
     val showFormattingMarks: Boolean = false,
+    val noteViewMode: NoteViewMode = NoteViewMode.GRID,
     val customFolders: List<String> = emptyList(),
     val savedSignatures: List<SavedSignature> = emptyList(),
     val appLockEnabled: Boolean = false,
@@ -53,6 +55,7 @@ class UserPreferencesRepository(private val context: Context) {
         val AUTHOR_NAME = stringPreferencesKey("author_name")
         val VIEW_MODE = stringPreferencesKey("view_mode")
         val SHOW_FORMATTING_MARKS = booleanPreferencesKey("show_formatting_marks")
+        val NOTE_VIEW_MODE = stringPreferencesKey("note_view_mode")
         val CUSTOM_FOLDERS_JSON = stringPreferencesKey("custom_folders_json")
         val SAVED_SIGNATURES_JSON = stringPreferencesKey("saved_signatures_json")
         val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
@@ -67,6 +70,9 @@ class UserPreferencesRepository(private val context: Context) {
         val viewMode = prefs[Keys.VIEW_MODE]?.let { raw ->
             runCatching { DocumentViewMode.valueOf(raw) }.getOrNull()
         } ?: DocumentViewMode.LIST
+        val noteViewMode = prefs[Keys.NOTE_VIEW_MODE]?.let { raw ->
+            runCatching { NoteViewMode.valueOf(raw) }.getOrNull()
+        } ?: NoteViewMode.GRID
         UserSettings(
             themeMode = mode,
             preferOdfFormat = prefs[Keys.USE_ODF_BY_DEFAULT] ?: false,
@@ -74,6 +80,7 @@ class UserPreferencesRepository(private val context: Context) {
             authorName = prefs[Keys.AUTHOR_NAME] ?: "Usuario de NexoDesk",
             viewMode = viewMode,
             showFormattingMarks = prefs[Keys.SHOW_FORMATTING_MARKS] ?: false,
+            noteViewMode = noteViewMode,
             customFolders = decodeStringList(prefs[Keys.CUSTOM_FOLDERS_JSON]),
             savedSignatures = decodeSignatures(prefs[Keys.SAVED_SIGNATURES_JSON]),
             appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
@@ -108,6 +115,10 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setShowFormattingMarks(show: Boolean) {
         context.nexoDeskDataStore.edit { it[Keys.SHOW_FORMATTING_MARKS] = show }
+    }
+
+    suspend fun setNoteViewMode(mode: NoteViewMode) {
+        context.nexoDeskDataStore.edit { it[Keys.NOTE_VIEW_MODE] = mode.name }
     }
 
     suspend fun addCustomFolder(folderName: String) {

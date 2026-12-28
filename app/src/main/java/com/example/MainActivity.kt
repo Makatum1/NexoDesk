@@ -64,6 +64,7 @@ import com.example.ui.editors.CalcEditorScreen
 import com.example.ui.editors.ImpressEditorScreen
 import com.example.ui.editors.PdfViewerScreen
 import com.example.ui.editors.WriterEditorScreen
+import com.example.ui.notes.NotesScreen
 import com.example.ui.pdf.PdfOrganizerScreen
 import com.example.ui.pdf.PdfToolsScreen
 import com.example.ui.scanner.DocumentScannerScreen
@@ -123,6 +124,7 @@ class MainActivity : ComponentActivity() {
 private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
     val context = LocalContext.current
     val browserState by viewModel.browserState.collectAsStateWithLifecycle()
+    val notesState by viewModel.notesUiState.collectAsStateWithLifecycle()
     val activeScreen by viewModel.activeScreen.collectAsStateWithLifecycle()
     val writerDoc by viewModel.writerDoc.collectAsStateWithLifecycle()
     val writerPagination by viewModel.writerPagination.collectAsStateWithLifecycle()
@@ -232,6 +234,7 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onOpenPdfEdit = viewModel::openPdfInEditMode,
                     onOpenTemplates = viewModel::navigateToTemplates,
                     onOpenSettings = viewModel::navigateToSettings,
+                    onOpenNotes = viewModel::navigateToNotes,
                     onToggleFavorite = viewModel::toggleFavorite,
                     onRenameDocument = viewModel::renameDocument,
                     onDuplicateDocument = viewModel::duplicateDocument,
@@ -258,6 +261,38 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onMoveToFolder = viewModel::moveDocumentToFolder,
                     onRestoreFromTrash = viewModel::restoreFromTrash,
                     onEmptyTrash = viewModel::emptyTrash
+                )
+            }
+
+            ActiveScreen.Notes -> {
+                val isDark = when (browserState.settings.themeMode) {
+                    AppThemeMode.DARK -> true
+                    AppThemeMode.LIGHT -> false
+                    AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+                }
+                NotesScreen(
+                    uiState = notesState,
+                    isDarkTheme = isDark,
+                    onBack = viewModel::navigateToBrowser,
+                    onSectionChange = viewModel::setNoteSection,
+                    onFolderFilterChange = viewModel::setNoteFolderFilter,
+                    onLabelFilterChange = viewModel::setNoteLabelFilter,
+                    onOnlyUnlocatedChange = viewModel::setNoteOnlyUnlocated,
+                    onSearchQueryChange = viewModel::setNoteSearchQuery,
+                    onToggleViewMode = viewModel::toggleNoteViewMode,
+                    onSaveNote = viewModel::savePhase1Note,
+                    onTogglePin = viewModel::toggleNotePin,
+                    onToggleArchive = viewModel::toggleNoteArchive,
+                    onTrashNote = viewModel::trashNote,
+                    onRestoreNote = viewModel::restoreNote,
+                    onDeleteNotePermanently = viewModel::deleteNotePermanently,
+                    onEmptyTrash = viewModel::emptyNotesTrash,
+                    onCreateFolder = viewModel::createNoteFolder,
+                    onRenameFolder = viewModel::renameNoteFolder,
+                    onDeleteFolder = viewModel::deleteNoteFolder,
+                    onCreateLabel = viewModel::createNoteLabel,
+                    onRenameLabel = viewModel::renameNoteLabel,
+                    onDeleteLabel = viewModel::deleteNoteLabel
                 )
             }
 
