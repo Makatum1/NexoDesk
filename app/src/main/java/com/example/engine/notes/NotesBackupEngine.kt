@@ -51,13 +51,14 @@ object NotesBackupEngine {
     suspend fun exportBackupToUri(
         context: Context,
         dao: NotesDao,
-        targetUri: Uri
+        targetUri: Uri,
+        password: String? = null
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val notes = dao.getAllNotesSnapshot().map { it.toModel() }
             val folders = dao.getAllFoldersSnapshot().map { it.toModel() }
             val labels = dao.getAllLabelsSnapshot().map { it.toModel() }
-            val bytes = buildBackupBytes(notes, folders, labels)
+            val bytes = buildBackupBytes(notes, folders, labels, password)
             val stream = context.contentResolver.openOutputStream(targetUri, "wt")
                 ?: context.contentResolver.openOutputStream(targetUri)
                 ?: error("No se pudo abrir el archivo destino para guardar la copia.")
@@ -72,7 +73,8 @@ object NotesBackupEngine {
     fun buildBackupBytes(
         notes: List<NoteModel>,
         folders: List<com.example.model.notes.NoteFolder>,
-        labels: List<com.example.model.notes.NoteLabel>
+        labels: List<com.example.model.notes.NoteLabel>,
+        password: String? = null
     ): ByteArray {
         val baos = ByteArrayOutputStream()
         ZipOutputStream(BufferedOutputStream(baos)).use { zos ->
@@ -168,40 +170,57 @@ object NotesBackupEngine {
             zos.write(root.toString(2).toByteArray(Charsets.UTF_8))
             zos.closeEntry()
         }
-        return baos.toByteArray()
+        val plainZip = baos.toByteArray()
+        return if (!password.isNullOrEmpty()) {
+            NexoNotesCrypto.encrypt(plainZip, password)
+        } else {
+            plainZip
+        }
     }
 
     suspend fun importBackupFromUri(
         context: Context,
         dao: NotesDao,
-        sourceUri: Uri
+        sourceUri: Uri,
+        password: String? = null
     ): Result<NotesBackupImportSummary> = withContext(Dispatchers.IO) {
         runCatching {
             val stream = context.contentResolver.openInputStream(sourceUri)
                 ?: error("No se pudo leer el archivo de copia de seguridad.")
             val bytes = stream.use { it.readBytes() }
-            importBackupBytes(context, dao, bytes).getOrThrow()
+            importBackupBytes(context, dao, bytes, password).getOrThrow()
         }
     }
 
     suspend fun importBackupBytes(
         context: Context,
         dao: NotesDao,
-        bytes: ByteArray
+        bytes: ByteArray,
+        password: String? = null
     ): Result<NotesBackupImportSummary> = withContext(Dispatchers.IO) {
         runCatching {
+            val zipBytes = if (NexoNotesCrypto.isEncryptedPayload(bytes)) {
+                NexoNotesCrypto.decrypt(bytes, password)
+            } else {
+                bytes
+            }
             var manifestText: String? = null
             val binaries = mutableMapOf<String, ByteArray>()
 
-            ZipInputStream(BufferedInputStream(bytes.inputStream())).use { zis ->
+            ZipInputStream(BufferedInputStream(zipBytes.inputStream())).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
+                    val safeName = NexoNotesCrypto.validateSafeZipEntryName(
+                        entryName = entry.name,
+                        allowedSingleFiles = setOf("backup_manifest.json"),
+                        allowedDirPrefix = "attachments/"
+                    )
                     if (!entry.isDirectory) {
                         val payload = zis.readBytes()
-                        if (entry.name == "backup_manifest.json") {
+                        if (safeName == "backup_manifest.json") {
                             manifestText = payload.toString(Charsets.UTF_8)
-                        } else if (entry.name.startsWith("attachments/")) {
-                            binaries[entry.name] = payload
+                        } else if (safeName.startsWith("attachments/")) {
+                            binaries[safeName] = payload
                         }
                     }
                     zis.closeEntry()

@@ -118,7 +118,7 @@ class NoteReminderReceiver : BroadcastReceiver() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun showNoteNotification(
+    internal fun showNoteNotification(
         context: Context,
         noteId: String,
         title: String,

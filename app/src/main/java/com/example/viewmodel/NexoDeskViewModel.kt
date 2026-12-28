@@ -235,7 +235,7 @@ internal object DocumentBrowserListRules {
 
         val visibleNotes = allNotes.filter { note ->
             if (note.isTrashed || note.isArchived || note.hiddenFromPreview) return@filter false
-            if (note.isCompletelyEmpty() && !note.isPinnedInPreview) return@filter false
+            if (note.isCompletelyEmpty()) return@filter false
             if (foldedQuery.isEmpty()) return@filter true
             val fName = note.folderId?.let { folderNames[it] }.orEmpty()
             val lNames = note.labelIds.mapNotNull { labelNames[it] }
@@ -592,6 +592,10 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
 
     private val _pendingWidgetQuickAction = MutableStateFlow<String?>(null)
     val pendingWidgetQuickAction: StateFlow<String?> = _pendingWidgetQuickAction.asStateFlow()
+
+    // Pair(uri, isBackupArchive) cuando un .nxn o .nxbackup requiere contraseña AES-256
+    private val _pendingEncryptedImport = MutableStateFlow<Pair<android.net.Uri, Boolean>?>(null)
+    val pendingEncryptedImport: StateFlow<Pair<android.net.Uri, Boolean>?> = _pendingEncryptedImport.asStateFlow()
 
     val notesUiState: StateFlow<NotesUiState> = combine(
         notesDbSnapshotFlow,
@@ -2211,7 +2215,15 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
     fun flushActiveNoteAutoSave() {
         val current = _activeNote.value ?: return
         noteAutoSaveJob?.cancel()
-        if (current.isCompletelyEmpty() && !activeNoteWasPersisted) return
+        if (current.isCompletelyEmpty()) {
+            if (current.isUnlocated && activeNoteWasPersisted) {
+                viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
+                    notesRepository.deleteNotePermanently(current.id)
+                    activeNoteWasPersisted = false
+                }
+            }
+            return
+        }
         viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
             persistAndSyncNote(current)
         }
@@ -2225,7 +2237,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch {
             if (current.isCompletelyEmpty()) {
-                if (activeNoteWasPersisted || notesRepository.getNoteById(current.id) != null) {
+                if (current.isUnlocated && (activeNoteWasPersisted || notesRepository.getNoteById(current.id) != null)) {
                     notesRepository.deleteNotePermanently(current.id)
                 }
                 clearActiveNoteState()
@@ -2302,7 +2314,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun importAndOpenNxnUri(uri: android.net.Uri, displayName: String?) {
+    fun importAndOpenNxnUri(uri: android.net.Uri, displayName: String?, password: String? = null) {
         val ctx = getApplication<Application>()
         viewModelScope.launch {
             val folders = notesRepository.getAllFoldersSnapshot()
@@ -2310,13 +2322,19 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
                 context = ctx,
                 sourceUri = uri,
                 existingFolders = folders,
-                resolvedDisplayName = displayName
+                resolvedDisplayName = displayName,
+                password = password
             )
             result.onSuccess { imported ->
+                _pendingEncryptedImport.value = null
                 val saved = notesRepository.saveNote(imported)
                 openNoteEditor(existingNote = saved, initialType = saved.type, returnToBrowser = false)
             }.onFailure { err ->
-                _snackbarMessage.value = "No se pudo abrir .nxn: ${err.localizedMessage ?: "archivo inválido"}"
+                if (err is com.example.engine.notes.NotePasswordRequiredException) {
+                    _pendingEncryptedImport.value = uri to false
+                } else {
+                    _snackbarMessage.value = "No se pudo abrir .nxn: ${err.localizedMessage ?: "archivo inválido"}"
+                }
             }
         }
     }
@@ -2582,12 +2600,21 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun exportAllNotesBackupToUri(targetUri: android.net.Uri) {
+    fun exportAllNotesBackupToUri(targetUri: android.net.Uri, password: String? = null) {
         val ctx = getApplication<Application>()
         viewModelScope.launch {
-            com.example.engine.notes.NotesBackupEngine.exportBackupToUri(ctx, database.notesDao(), targetUri)
+            com.example.engine.notes.NotesBackupEngine.exportBackupToUri(
+                context = ctx,
+                dao = database.notesDao(),
+                targetUri = targetUri,
+                password = password
+            )
                 .onSuccess { count ->
-                    _snackbarMessage.value = "Copia de seguridad exportada ($count notas)"
+                    _snackbarMessage.value = if (password.isNullOrEmpty()) {
+                        "Copia de seguridad exportada ($count notas)"
+                    } else {
+                        "Copia cifrada exportada ($count notas)"
+                    }
                 }
                 .onFailure { err ->
                     _snackbarMessage.value = "Error al exportar copia: ${err.localizedMessage ?: "desconocido"}"
@@ -2595,18 +2622,32 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun importNotesBackupFromUri(sourceUri: android.net.Uri) {
+    fun importNotesBackupFromUri(sourceUri: android.net.Uri, password: String? = null) {
         val ctx = getApplication<Application>()
         viewModelScope.launch {
-            com.example.engine.notes.NotesBackupEngine.importBackupFromUri(ctx, database.notesDao(), sourceUri)
+            com.example.engine.notes.NotesBackupEngine.importBackupFromUri(
+                context = ctx,
+                dao = database.notesDao(),
+                sourceUri = sourceUri,
+                password = password
+            )
                 .onSuccess { summary ->
+                    _pendingEncryptedImport.value = null
                     _snackbarMessage.value =
                         "Copia importada: +${summary.addedNotes} nuevas, ${summary.updatedNewerNotes} actualizadas, ${summary.keptExistingNotes} sin cambios"
                 }
                 .onFailure { err ->
-                    _snackbarMessage.value = "No se pudo importar la copia: ${err.localizedMessage ?: "archivo inválido"}"
+                    if (err is com.example.engine.notes.NotePasswordRequiredException) {
+                        _pendingEncryptedImport.value = sourceUri to true
+                    } else {
+                        _snackbarMessage.value = "No se pudo importar la copia: ${err.localizedMessage ?: "archivo inválido"}"
+                    }
                 }
         }
+    }
+
+    fun dismissEncryptedImportPrompt() {
+        _pendingEncryptedImport.value = null
     }
 
     override fun onCleared() {

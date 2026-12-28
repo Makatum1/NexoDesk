@@ -49,10 +49,11 @@ object NoteNxnCodec {
         context: Context,
         note: NoteModel,
         targetUri: Uri,
-        folderName: String? = null
+        folderName: String? = null,
+        password: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val bytes = buildNxnPackageBytes(note, folderName)
+            val bytes = buildNxnPackageBytes(note, folderName, password)
             val stream = context.contentResolver.openOutputStream(targetUri, "wt")
                 ?: context.contentResolver.openOutputStream(targetUri)
                 ?: error("No se pudo abrir la ubicación destino para guardar la nota.")
@@ -66,14 +67,19 @@ object NoteNxnCodec {
     fun writeNoteToFile(
         note: NoteModel,
         outputFile: File,
-        folderName: String? = null
+        folderName: String? = null,
+        password: String? = null
     ): Result<Unit> = runCatching {
         outputFile.parentFile?.mkdirs()
-        val bytes = buildNxnPackageBytes(note, folderName)
+        val bytes = buildNxnPackageBytes(note, folderName, password)
         FileOutputStream(outputFile).use { it.write(bytes) }
     }
 
-    fun buildNxnPackageBytes(note: NoteModel, folderName: String? = null): ByteArray {
+    fun buildNxnPackageBytes(
+        note: NoteModel,
+        folderName: String? = null,
+        password: String? = null
+    ): ByteArray {
         val baos = ByteArrayOutputStream()
         ZipOutputStream(BufferedOutputStream(baos)).use { zos ->
             val attachmentEntries = JSONArray()
@@ -130,14 +136,20 @@ object NoteNxnCodec {
             zos.write(rootJson.toString(2).toByteArray(Charsets.UTF_8))
             zos.closeEntry()
         }
-        return baos.toByteArray()
+        val plainZip = baos.toByteArray()
+        return if (!password.isNullOrEmpty()) {
+            NexoNotesCrypto.encrypt(plainZip, password)
+        } else {
+            plainZip
+        }
     }
 
     suspend fun readNoteFromUri(
         context: Context,
         sourceUri: Uri,
         existingFolders: List<NoteFolder> = emptyList(),
-        resolvedDisplayName: String? = null
+        resolvedDisplayName: String? = null,
+        password: String? = null
     ): Result<NoteModel> = withContext(Dispatchers.IO) {
         runCatching {
             val input = context.contentResolver.openInputStream(sourceUri)
@@ -148,7 +160,8 @@ object NoteNxnCodec {
                 bytes = rawBytes,
                 existingFolders = existingFolders,
                 savedFileUri = sourceUri.toString(),
-                resolvedDisplayName = resolvedDisplayName
+                resolvedDisplayName = resolvedDisplayName,
+                password = password
             ).getOrThrow()
         }
     }
@@ -158,20 +171,31 @@ object NoteNxnCodec {
         bytes: ByteArray,
         existingFolders: List<NoteFolder> = emptyList(),
         savedFileUri: String? = null,
-        resolvedDisplayName: String? = null
+        resolvedDisplayName: String? = null,
+        password: String? = null
     ): Result<NoteModel> = runCatching {
+        val zipBytes = if (NexoNotesCrypto.isEncryptedPayload(bytes)) {
+            NexoNotesCrypto.decrypt(bytes, password)
+        } else {
+            bytes
+        }
         var noteJsonStr: String? = null
         val attachmentBytes = mutableMapOf<String, ByteArray>()
 
-        ZipInputStream(BufferedInputStream(bytes.inputStream())).use { zis ->
+        ZipInputStream(BufferedInputStream(zipBytes.inputStream())).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
+                val safeEntryName = NexoNotesCrypto.validateSafeZipEntryName(
+                    entryName = entry.name,
+                    allowedSingleFiles = setOf("note.json"),
+                    allowedDirPrefix = "attachments/"
+                )
                 if (!entry.isDirectory) {
                     val data = zis.readBytes()
-                    if (entry.name == "note.json") {
+                    if (safeEntryName == "note.json") {
                         noteJsonStr = data.toString(Charsets.UTF_8)
-                    } else if (entry.name.startsWith("attachments/")) {
-                        attachmentBytes[entry.name] = data
+                    } else if (safeEntryName.startsWith("attachments/")) {
+                        attachmentBytes[safeEntryName] = data
                     }
                 }
                 zis.closeEntry()
@@ -181,8 +205,9 @@ object NoteNxnCodec {
 
         val jsonText = noteJsonStr ?: error("El archivo .nxn no contiene note.json válido.")
         val root = JSONObject(jsonText)
-        val noteId = root.optString("id").ifBlank { UUID.randomUUID().toString() }
+        val noteId = NexoNotesCrypto.sanitizeIdSegment(root.optString("id"), UUID.randomUUID().toString())
         val mediaDir = File(context.filesDir, "NexoNotesMedia/$noteId").apply { mkdirs() }
+        val mediaCanonicalPrefix = mediaDir.canonicalPath + File.separator
 
         val attArr = root.optJSONArray("attachments") ?: JSONArray()
         val restoredAttachments = mutableListOf<NoteAttachment>()
@@ -194,10 +219,19 @@ object NoteNxnCodec {
             val displayName = obj.optString("displayName", "adjunto_$i")
             var localPath = ""
             if (zipEntry.isNotBlank()) {
-                val payload = attachmentBytes[zipEntry]
+                val safeZipKey = NexoNotesCrypto.validateSafeZipEntryName(
+                    entryName = zipEntry,
+                    allowedSingleFiles = emptySet(),
+                    allowedDirPrefix = "attachments/"
+                )
+                val payload = attachmentBytes[safeZipKey]
                 if (payload != null) {
                     val safeFile = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                        .ifBlank { "adjunto_$i" }
                     val dst = File(mediaDir, "${i}_$safeFile")
+                    if (!dst.canonicalPath.startsWith(mediaCanonicalPrefix)) {
+                        throw SecurityException("Ruta de adjunto fuera de NexoNotesMedia/")
+                    }
                     FileOutputStream(dst).use { it.write(payload) }
                     localPath = dst.absolutePath
                 }

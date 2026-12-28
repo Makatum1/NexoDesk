@@ -283,5 +283,11 @@ abstract class NexoDeskDatabase : RoomDatabase() {
                     .also { INSTANCE = it }
             }
         }
+
+        internal fun setInstanceForTesting(db: NexoDeskDatabase?) {
+            synchronized(this) {
+                INSTANCE = db
+            }
+        }
     }
 }

@@ -580,7 +580,7 @@ fun NoteEditorScreen(
                                     Icon(
                                         imageVector = Icons.Filled.TextFields,
                                         contentDescription = "Formato de texto",
-                                        tint = if (showFormatBar) NexoOrange else MaterialTheme.colorScheme.onSurface
+                                        tint = if (showFormatBar || pendingFormat.hasAny) NexoOrange else MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                             }

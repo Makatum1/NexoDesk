@@ -38,6 +38,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -189,6 +190,9 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
     val audioDurMs by viewModel.noteAudioController.playbackDurationMs.collectAsStateWithLifecycle()
     val isRecordingAudio by viewModel.noteAudioController.isRecording.collectAsStateWithLifecycle()
     val pendingWidgetQuickAction by viewModel.pendingWidgetQuickAction.collectAsStateWithLifecycle()
+    val pendingEncryptedImport by viewModel.pendingEncryptedImport.collectAsStateWithLifecycle()
+    var showExportBackupPwdDialog by remember { mutableStateOf(false) }
+    var pendingBackupPassword by remember { mutableStateOf<String?>(null) }
     val lockActive = browserState.settings.appLockEnabled && browserState.settings.appLockPinHash.isNotBlank()
     var isSessionUnlocked by remember { mutableStateOf(false) }
 
@@ -352,8 +356,10 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
     val exportNotesBackupLauncher = rememberLauncherForActivityResult(
         contract = DynamicMimeCreateDocumentContract()
     ) { uri ->
+        val pwd = pendingBackupPassword
+        pendingBackupPassword = null
         if (uri != null) {
-            viewModel.exportAllNotesBackupToUri(uri)
+            viewModel.exportAllNotesBackupToUri(uri, pwd)
         }
     }
 
@@ -366,11 +372,7 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
     }
 
     val launchExportNotesBackup: () -> Unit = {
-        val dateSuffix = java.text.SimpleDateFormat("yyMMdd_HHmm", java.util.Locale.forLanguageTag("es-ES"))
-            .format(java.util.Date())
-        exportNotesBackupLauncher.launch(
-            com.example.engine.notes.NotesBackupEngine.MIME_NXBACKUP to "NexoNotas_Copia_$dateSuffix.nxbackup"
-        )
+        showExportBackupPwdDialog = true
     }
 
     val launchImportNotesBackup: () -> Unit = {
@@ -1234,6 +1236,86 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     viewModel.buildNoteShareChooser(targetNote, chosenFormat) { chooser ->
                         context.startActivity(chooser)
                     }
+                }
+            )
+        }
+
+        if (showExportBackupPwdDialog) {
+            var pwdInput by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { showExportBackupPwdDialog = false },
+                title = { Text("Exportar copia de Notas") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Opcional: escribe una contraseña para cifrar con AES-256. Déjala vacía para exportar sin contraseña.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        OutlinedTextField(
+                            value = pwdInput,
+                            onValueChange = { pwdInput = it },
+                            label = { Text("Contraseña (opcional)") },
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showExportBackupPwdDialog = false
+                            pendingBackupPassword = pwdInput.ifEmpty { null }
+                            val dateSuffix = java.text.SimpleDateFormat("yyMMdd_HHmm", java.util.Locale.forLanguageTag("es-ES"))
+                                .format(java.util.Date())
+                            exportNotesBackupLauncher.launch(
+                                com.example.engine.notes.NotesBackupEngine.MIME_NXBACKUP to "NexoNotas_Copia_$dateSuffix.nxbackup"
+                            )
+                        }
+                    ) { Text("Elegir archivo") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showExportBackupPwdDialog = false }) { Text("Cancelar") }
+                }
+            )
+        }
+
+        pendingEncryptedImport?.let { (encUri, isBackup) ->
+            var pwdInput by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = viewModel::dismissEncryptedImportPrompt,
+                title = { Text("Archivo cifrado") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            if (isBackup) "Esta copia .nxbackup está cifrada. Introduce su contraseña:"
+                            else "Esta nota .nxn está cifrada. Introduce su contraseña:",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        OutlinedTextField(
+                            value = pwdInput,
+                            onValueChange = { pwdInput = it },
+                            label = { Text("Contraseña") },
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (isBackup) {
+                                viewModel.importNotesBackupFromUri(encUri, pwdInput)
+                            } else {
+                                viewModel.importAndOpenNxnUri(encUri, resolveSafDisplayName(context, encUri), pwdInput)
+                            }
+                        },
+                        enabled = pwdInput.isNotEmpty()
+                    ) { Text("Desbloquear") }
+                },
+                dismissButton = {
+                    TextButton(onClick = viewModel::dismissEncryptedImportPrompt) { Text("Cancelar") }
                 }
             )
         }

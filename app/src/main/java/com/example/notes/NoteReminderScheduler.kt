@@ -89,7 +89,7 @@ object NoteReminderScheduler {
         }
         val pi = PendingIntent.getBroadcast(
             context,
-            noteId.hashCode(),
+            requestCodeFor(context, "alarm:$noteId"),
             intent,
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         )
@@ -127,7 +127,7 @@ object NoteReminderScheduler {
         }
         val pi = PendingIntent.getBroadcast(
             context,
-            note.id.hashCode(),
+            requestCodeFor(context, "alarm:${note.id}"),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -175,7 +175,7 @@ object NoteReminderScheduler {
         }
         val pi = PendingIntent.getBroadcast(
             context,
-            geofenceIdFor(note.id).hashCode(),
+            requestCodeFor(context, "geo:${note.id}"),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -258,4 +258,17 @@ object NoteReminderScheduler {
         }
 
     private fun geofenceIdFor(noteId: String): String = "nexo_note_geo_$noteId"
+
+    @Synchronized
+    fun requestCodeFor(context: Context, key: String): Int {
+        val prefs = context.getSharedPreferences("nexodesk_reminder_ids", Context.MODE_PRIVATE)
+        val existing = prefs.getInt(key, -1)
+        if (existing >= 10_000) return existing
+        val next = (prefs.getInt("__next_req_code__", 10_000)).coerceAtLeast(10_000)
+        prefs.edit()
+            .putInt(key, next)
+            .putInt("__next_req_code__", next + 1)
+            .apply()
+        return next
+    }
 }

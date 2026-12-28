@@ -118,6 +118,7 @@ val copyNexoDeskReleaseApk =
 
         val customDirStr =
           providers.gradleProperty("NEXODESK_CUSTOM_APK_DIR").orNull
+            ?: System.getenv("NEXODESK_CUSTOM_APK_DIR")
             ?: defaultNexoDeskOutputDir
         val customDir = file(customDirStr)
         customDir.mkdirs()
@@ -134,6 +135,7 @@ val bundleNexoDeskProjectZip =
     archiveFileName.set("NexoDesk.zip")
     val customDirStr =
       providers.gradleProperty("NEXODESK_CUSTOM_APK_DIR").orNull
+        ?: System.getenv("NEXODESK_CUSTOM_APK_DIR")
         ?: defaultNexoDeskOutputDir
     destinationDirectory.set(file(customDirStr))
 

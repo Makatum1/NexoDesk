@@ -167,9 +167,17 @@ interface NotesDao {
     @Query("UPDATE notes SET folderId = :folderId, updatedAt = :updatedAt WHERE id = :noteId")
     suspend fun setNoteFolder(noteId: String, folderId: String?, updatedAt: Long)
 
+    /**
+     * Contrato Vista Previa: una nota NO puede estar anclada y oculta de Vista Previa a la vez.
+     * Al fijar `isPinnedInPreview = true`, se limpia automáticamente `hiddenFromPreview = false`.
+     */
     @Query("UPDATE notes SET isPinnedInPreview = :pinned, previewManualOrder = :manualOrder, hiddenFromPreview = CASE WHEN :pinned = 1 THEN 0 ELSE hiddenFromPreview END, updatedAt = :updatedAt WHERE id = :noteId")
     suspend fun setPinnedInPreview(noteId: String, pinned: Boolean, manualOrder: Int, updatedAt: Long)
 
+    /**
+     * Contrato Vista Previa: ocultar una nota de Vista Previa (`hiddenFromPreview = true`)
+     * desactiva automáticamente `isPinnedInPreview = false` sin borrar la nota ni su archivo `.nxn`.
+     */
     @Query("UPDATE notes SET hiddenFromPreview = :hidden, isPinnedInPreview = CASE WHEN :hidden = 1 THEN 0 ELSE isPinnedInPreview END WHERE id = :noteId")
     suspend fun setHiddenFromPreview(noteId: String, hidden: Boolean)
 

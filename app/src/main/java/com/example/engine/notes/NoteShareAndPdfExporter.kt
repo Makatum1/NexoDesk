@@ -285,6 +285,14 @@ object NoteShareAndPdfExporter {
                 ch == '“' || ch == '”' -> sb.append('"')
                 ch == '‘' || ch == '’' -> sb.append('\'')
                 ch == '…' -> sb.append("...")
+                ch == '•' -> sb.append('*')
+                ch == '☐' -> sb.append("[ ]")
+                ch == '☑' -> sb.append("[x]")
+                ch == '→' -> sb.append("->")
+                ch == '←' -> sb.append("<-")
+                ch == '↑' -> sb.append('^')
+                ch == '↓' -> sb.append('v')
+                Character.isSurrogate(ch) -> Unit
                 else -> sb.append(' ')
             }
         }

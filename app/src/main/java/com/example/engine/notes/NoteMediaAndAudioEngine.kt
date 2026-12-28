@@ -64,13 +64,30 @@ object NoteMediaAndAudioEngine {
             val displayName = resolveName(context, sourceUri) ?: "imagen_${System.currentTimeMillis()}.jpg"
             val dstFile = File(dir, "${System.currentTimeMillis()}_img.jpg")
 
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            val boundsStream = context.contentResolver.openInputStream(sourceUri)
+                ?: error("No se pudo abrir la imagen seleccionada.")
+            boundsStream.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
+
+            val maxSide = 2048
+            var sampleSize = 1
+            while ((boundsOpts.outWidth / sampleSize) > maxSide * 2 ||
+                (boundsOpts.outHeight / sampleSize) > maxSide * 2
+            ) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
             val rawStream = context.contentResolver.openInputStream(sourceUri)
                 ?: error("No se pudo abrir la imagen seleccionada.")
-            val originalBmp = rawStream.use { BitmapFactory.decodeStream(it) }
+            val originalBmp = rawStream.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
                 ?: error("Formato de imagen no compatible.")
 
-            val maxSide = 2048f
-            val scale = minOf(maxSide / originalBmp.width.toFloat(), maxSide / originalBmp.height.toFloat(), 1f)
+            val scale = minOf(
+                maxSide.toFloat() / originalBmp.width.toFloat(),
+                maxSide.toFloat() / originalBmp.height.toFloat(),
+                1f
+            )
             val finalBmp = if (scale < 0.99f) {
                 Bitmap.createScaledBitmap(
                     originalBmp,
