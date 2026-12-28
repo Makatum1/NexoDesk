@@ -88,6 +88,12 @@ interface DocumentDao {
     @Query("UPDATE documents SET hiddenFromPreview = 1 WHERE isTrashed = 0 AND LOWER(TRIM(title)) = LOWER(TRIM(:title)) AND LOWER(formatExtension) = LOWER(:ext)")
     suspend fun hideGroupFromPreview(title: String, ext: String)
 
+    @Query("UPDATE documents SET isPinnedInPreview = :pinned, previewManualOrder = :manualOrder, hiddenFromPreview = CASE WHEN :pinned = 1 THEN 0 ELSE hiddenFromPreview END WHERE id = :id")
+    suspend fun setPinnedInPreview(id: String, pinned: Boolean, manualOrder: Int)
+
+    @Query("UPDATE documents SET previewManualOrder = :manualOrder WHERE id = :id")
+    suspend fun setPreviewManualOrder(id: String, manualOrder: Int)
+
     @Query("SELECT * FROM documents WHERE isTrashed = 1")
     suspend fun getTrashed(): List<DocumentEntity>
 

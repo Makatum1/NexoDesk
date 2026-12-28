@@ -26,6 +26,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -208,7 +210,9 @@ fun SettingsScreen(
     onAutoSaveChange: (Boolean) -> Unit,
     onAuthorNameChange: (String) -> Unit,
     onShowFormattingMarksChange: (Boolean) -> Unit,
-    onConfigureAppLock: (enabled: Boolean, newPin: String?, useBiometric: Boolean) -> Unit = { _, _, _ -> }
+    onConfigureAppLock: (enabled: Boolean, newPin: String?, useBiometric: Boolean) -> Unit = { _, _, _ -> },
+    onExportNotesBackup: () -> Unit = {},
+    onImportNotesBackup: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     var authorInput by remember(settings.authorName) { mutableStateOf(settings.authorName) }
@@ -366,6 +370,38 @@ fun SettingsScreen(
                         Icon(Icons.Filled.Lock, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Cambiar PIN de acceso")
+                    }
+                }
+            }
+
+            // Copia de seguridad de Notas Nexo
+            SettingsSectionCard(title = "Copia de seguridad de Notas Nexo") {
+                Text(
+                    text = "Exporta o importa en un único archivo todas tus notas, fotos, dibujos, audios, carpetas y etiquetas sin depender de internet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = onExportNotesBackup,
+                        colors = ButtonDefaults.buttonColors(containerColor = NexoOrange),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.Backup, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Exportar")
+                    }
+                    OutlinedButton(
+                        onClick = onImportNotesBackup,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Importar")
                     }
                 }
             }

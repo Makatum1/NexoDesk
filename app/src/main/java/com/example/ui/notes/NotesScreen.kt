@@ -3,9 +3,12 @@ package com.example.ui.notes
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,23 +38,34 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NotificationsNone
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -80,8 +94,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -89,16 +112,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.notes.NotesRepository
+import com.example.model.notes.NoteAttachmentKind
+import com.example.model.notes.NoteBackgroundOption
 import com.example.model.notes.NoteColorOption
 import com.example.model.notes.NoteFolder
 import com.example.model.notes.NoteLabel
 import com.example.model.notes.NoteModel
 import com.example.model.notes.NoteSection
+import com.example.model.notes.NoteSortOrder
+import com.example.model.notes.NoteType
 import com.example.model.notes.NoteViewMode
 import com.example.ui.theme.NexoOrange
 import com.example.viewmodel.NotesUiState
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun NotesScreen(
     uiState: NotesUiState,
@@ -129,16 +156,54 @@ fun NotesScreen(
     onDeleteFolder: (String) -> Unit,
     onCreateLabel: (String) -> Unit,
     onRenameLabel: (String, String) -> Unit,
-    onDeleteLabel: (String) -> Unit
+    onDeleteLabel: (String) -> Unit,
+    onReorderNotes: (List<String>) -> Unit = {},
+    onSetPinnedBatch: (Set<String>, Boolean) -> Unit = { _, _ -> },
+    onSetArchivedBatch: (Set<String>, Boolean) -> Unit = { _, _ -> },
+    onMoveNotesToFolderBatch: (Set<String>, String?) -> Unit = { _, _ -> },
+    onTrashNotesBatch: (Set<String>) -> Unit = {},
+    onApplyAppearanceBatch: (Set<String>, NoteColorOption, NoteBackgroundOption) -> Unit = { _, _, _ -> },
+    onApplyLabelsBatch: (Set<String>, List<String>) -> Unit = { _, _ -> },
+    onDuplicateNotesBatch: (Set<String>) -> Unit = {},
+    onRelocateSingleNote: (NoteModel) -> Unit = {},
+    onSendSingleNote: (NoteModel) -> Unit = {},
+    onEditNoteReminder: (NoteModel) -> Unit = {},
+    onOpenFullEditor: ((NoteModel?, NoteType) -> Unit)? = null,
+    onExportNotesBackup: () -> Unit = {},
+    onImportNotesBackup: () -> Unit = {}
 ) {
-    BackHandler(onBack = onBack)
+    var selectedIds by remember(uiState.section) { mutableStateOf<Set<String>>(emptySet()) }
+    BackHandler(enabled = selectedIds.isNotEmpty()) { selectedIds = emptySet() }
+    BackHandler(enabled = selectedIds.isEmpty(), onBack = onBack)
+
+    val haptic = LocalHapticFeedback.current
 
     var showSearchBar by remember { mutableStateOf(false) }
     var showFoldersDialog by remember { mutableStateOf(false) }
     var showLabelsDialog by remember { mutableStateOf(false) }
     var showEmptyTrashConfirm by remember { mutableStateOf(false) }
+    var showSelectionMenu by remember { mutableStateOf(false) }
+    var showAppearanceDialog by remember { mutableStateOf(false) }
+    var showMoveToFolderDialog by remember { mutableStateOf(false) }
+    var showLabelsAssignDialog by remember { mutableStateOf(false) }
+    var showBackupMenu by remember { mutableStateOf(false) }
     var editorTarget by remember { mutableStateOf<NoteModel?>(null) }
     var isCreatingNew by remember { mutableStateOf(false) }
+
+    // Estado de arrastrar y soltar (ordenar o mover a carpeta)
+    var localNotesOrder by remember(uiState.visibleNotes) { mutableStateOf(uiState.visibleNotes) }
+    var draggingNoteId by remember { mutableStateOf<String?>(null) }
+    var dragDelta by remember { mutableStateOf(Offset.Zero) }
+    var dragMoved by remember { mutableStateOf(false) }
+    var didReorderDuringDrag by remember { mutableStateOf(false) }
+    var hoveredFolderId by remember { mutableStateOf<String?>(null) }
+    val folderChipBounds = remember { mutableMapOf<String, Rect>() }
+    val noteCardBounds = remember { mutableMapOf<String, Rect>() }
+
+    val selectedNotes = remember(uiState.visibleNotes, selectedIds) {
+        uiState.visibleNotes.filter { it.id in selectedIds }
+    }
+    val selectionMode = selectedNotes.isNotEmpty()
 
     val selectedFolder = remember(uiState.allFolders, uiState.selectedFolderId) {
         uiState.allFolders.firstOrNull { it.id == uiState.selectedFolderId }
@@ -157,101 +222,297 @@ fun NotesScreen(
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
-                ),
-                navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("notes_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.cd_back)
+            if (selectionMode) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = { selectedIds = emptySet() },
+                            modifier = Modifier.testTag("notes_clear_selection_button")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Cancelar selección")
+                        }
+                    },
+                    title = {
+                        Text(
+                            text = "${selectedNotes.size}",
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.testTag("notes_selection_count")
                         )
-                    }
-                },
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_nexo_note),
-                            contentDescription = null,
-                            tint = NexoOrange,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Column {
-                            Text(
-                                text = topTitle,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "Notas Nexo",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                    },
+                    actions = {
+                        if (uiState.section == NoteSection.TRASH) {
+                            IconButton(
+                                onClick = {
+                                    selectedNotes.forEach { onRestoreNote(it.id) }
+                                    selectedIds = emptySet()
+                                }
+                            ) {
+                                Icon(Icons.Filled.RestoreFromTrash, contentDescription = "Restaurar")
+                            }
+                            IconButton(
+                                onClick = {
+                                    selectedNotes.forEach { onDeleteNotePermanently(it.id) }
+                                    selectedIds = emptySet()
+                                }
+                            ) {
+                                Icon(Icons.Filled.Delete, contentDescription = "Eliminar definitivamente", tint = MaterialTheme.colorScheme.error)
+                            }
+                        } else {
+                            val allPinned = selectedNotes.all { it.isPinned }
+                            IconButton(
+                                onClick = {
+                                    onSetPinnedBatch(selectedIds, !allPinned)
+                                    selectedIds = emptySet()
+                                },
+                                modifier = Modifier.testTag("notes_sel_pin")
+                            ) {
+                                Icon(
+                                    Icons.Filled.PushPin,
+                                    contentDescription = if (allPinned) "Desanclar" else "Anclar",
+                                    tint = if (allPinned) NexoOrange else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            if (selectedNotes.size == 1) {
+                                IconButton(
+                                    onClick = {
+                                        val single = selectedNotes.first()
+                                        selectedIds = emptySet()
+                                        onEditNoteReminder(single)
+                                    },
+                                    modifier = Modifier.testTag("notes_sel_reminder")
+                                ) {
+                                    Icon(Icons.Filled.NotificationsNone, contentDescription = "Recordatorio")
+                                }
+                            }
+                            IconButton(
+                                onClick = { showAppearanceDialog = true },
+                                modifier = Modifier.testTag("notes_sel_color")
+                            ) {
+                                Icon(Icons.Filled.Palette, contentDescription = "Color y fondo")
+                            }
+                            IconButton(
+                                onClick = { showLabelsAssignDialog = true },
+                                modifier = Modifier.testTag("notes_sel_labels")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Label, contentDescription = "Etiquetas")
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { showSelectionMenu = true },
+                                    modifier = Modifier.testTag("notes_sel_more")
+                                ) {
+                                    Icon(Icons.Filled.MoreVert, contentDescription = "Más opciones")
+                                }
+                                DropdownMenu(
+                                    expanded = showSelectionMenu,
+                                    onDismissRequest = { showSelectionMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Mover a carpeta") },
+                                        leadingIcon = { Icon(Icons.Filled.Folder, null) },
+                                        onClick = {
+                                            showSelectionMenu = false
+                                            showMoveToFolderDialog = true
+                                        }
+                                    )
+                                    if (selectedNotes.size == 1) {
+                                        DropdownMenuItem(
+                                            text = { Text("Cambiar ubicación") },
+                                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, null) },
+                                            onClick = {
+                                                val single = selectedNotes.first()
+                                                showSelectionMenu = false
+                                                selectedIds = emptySet()
+                                                onRelocateSingleNote(single)
+                                            }
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("Hacer copia") },
+                                        leadingIcon = { Icon(Icons.Filled.ContentCopy, null) },
+                                        onClick = {
+                                            showSelectionMenu = false
+                                            onDuplicateNotesBatch(selectedIds)
+                                            selectedIds = emptySet()
+                                        }
+                                    )
+                                    if (selectedNotes.size == 1) {
+                                        DropdownMenuItem(
+                                            text = { Text("Enviar") },
+                                            leadingIcon = { Icon(Icons.Filled.Share, null) },
+                                            onClick = {
+                                                val single = selectedNotes.first()
+                                                showSelectionMenu = false
+                                                selectedIds = emptySet()
+                                                onSendSingleNote(single)
+                                            }
+                                        )
+                                    }
+                                    val allArchived = selectedNotes.all { it.isArchived }
+                                    DropdownMenuItem(
+                                        text = { Text(if (allArchived) "Desarchivar" else "Archivar") },
+                                        leadingIcon = {
+                                            Icon(
+                                                if (allArchived) Icons.Filled.Unarchive else Icons.Filled.Archive,
+                                                null
+                                            )
+                                        },
+                                        onClick = {
+                                            showSelectionMenu = false
+                                            onSetArchivedBatch(selectedIds, !allArchived)
+                                            selectedIds = emptySet()
+                                        }
+                                    )
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Mover a papelera", color = MaterialTheme.colorScheme.error) },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Delete, null, tint = MaterialTheme.colorScheme.error)
+                                        },
+                                        onClick = {
+                                            showSelectionMenu = false
+                                            onTrashNotesBatch(selectedIds)
+                                            selectedIds = emptySet()
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
-                },
-                actions = {
-                    IconButton(
-                        onClick = {
-                            showSearchBar = !showSearchBar
-                            if (!showSearchBar) onSearchQueryChange("")
-                        },
-                        modifier = Modifier.testTag("notes_search_toggle_button")
-                    ) {
-                        Icon(
-                            imageVector = if (showSearchBar) Icons.Filled.Close else Icons.Filled.Search,
-                            contentDescription = "Buscar en Notas"
-                        )
-                    }
-                    IconButton(
-                        onClick = onToggleViewMode,
-                        modifier = Modifier.testTag("notes_view_mode_button")
-                    ) {
-                        Icon(
-                            imageVector = if (uiState.viewMode == NoteViewMode.GRID) {
-                                Icons.AutoMirrored.Filled.ViewList
-                            } else {
-                                Icons.Filled.GridView
+                )
+            } else {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("notes_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.cd_back)
+                            )
+                        }
+                    },
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_nexo_note),
+                                contentDescription = null,
+                                tint = NexoOrange,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = topTitle,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Notas Nexo",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = {
+                                showSearchBar = !showSearchBar
+                                if (!showSearchBar) onSearchQueryChange("")
                             },
-                            contentDescription = "Cambiar vista cuadrícula o lista"
-                        )
+                            modifier = Modifier.testTag("notes_search_toggle_button")
+                        ) {
+                            Icon(
+                                imageVector = if (showSearchBar) Icons.Filled.Close else Icons.Filled.Search,
+                                contentDescription = "Buscar en Notas"
+                            )
+                        }
+                        IconButton(
+                            onClick = onToggleViewMode,
+                            modifier = Modifier.testTag("notes_view_mode_button")
+                        ) {
+                            Icon(
+                                imageVector = if (uiState.viewMode == NoteViewMode.GRID) {
+                                    Icons.AutoMirrored.Filled.ViewList
+                                } else {
+                                    Icons.Filled.GridView
+                                },
+                                contentDescription = "Cambiar vista cuadrícula o lista"
+                            )
+                        }
+                        IconButton(
+                            onClick = { showFoldersDialog = true },
+                            modifier = Modifier.testTag("notes_manage_folders_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CreateNewFolder,
+                                contentDescription = "Carpetas de notas"
+                            )
+                        }
+                        IconButton(
+                            onClick = { showLabelsDialog = true },
+                            modifier = Modifier.testTag("notes_manage_labels_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Label,
+                                contentDescription = "Etiquetas de notas"
+                            )
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showBackupMenu = true },
+                                modifier = Modifier.testTag("notes_top_more_button")
+                            ) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = "Más opciones de Notas")
+                            }
+                            DropdownMenu(
+                                expanded = showBackupMenu,
+                                onDismissRequest = { showBackupMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Exportar copia de seguridad (.nxbackup)") },
+                                    leadingIcon = { Icon(Icons.Filled.ContentCopy, null) },
+                                    onClick = {
+                                        showBackupMenu = false
+                                        onExportNotesBackup()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Importar copia de seguridad (.nxbackup)") },
+                                    leadingIcon = { Icon(Icons.Filled.FolderOpen, null) },
+                                    onClick = {
+                                        showBackupMenu = false
+                                        onImportNotesBackup()
+                                    }
+                                )
+                            }
+                        }
                     }
-                    IconButton(
-                        onClick = { showFoldersDialog = true },
-                        modifier = Modifier.testTag("notes_manage_folders_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.CreateNewFolder,
-                            contentDescription = "Carpetas de notas"
-                        )
-                    }
-                    IconButton(
-                        onClick = { showLabelsDialog = true },
-                        modifier = Modifier.testTag("notes_manage_labels_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Label,
-                            contentDescription = "Etiquetas de notas"
-                        )
-                    }
-                }
-            )
+                )
+            }
         },
         floatingActionButton = {
-            if (uiState.section != NoteSection.TRASH) {
+            if (uiState.section != NoteSection.TRASH && !selectionMode) {
                 FloatingActionButton(
                     onClick = {
-                        editorTarget = null
-                        isCreatingNew = true
+                        if (onOpenFullEditor != null) {
+                            onOpenFullEditor(null, NoteType.TEXT)
+                        } else {
+                            editorTarget = null
+                            isCreatingNew = true
+                        }
                     },
                     containerColor = NexoOrange,
                     contentColor = Color.White,
@@ -368,6 +629,28 @@ fun NotesScreen(
 
             // Carpetas y etiquetas (solo de Notas)
             if (uiState.allFolders.isNotEmpty() || uiState.allLabels.isNotEmpty()) {
+                AnimatedVisibility(visible = draggingNoteId != null && dragMoved) {
+                    Surface(
+                        color = NexoOrange.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (hoveredFolderId != null) {
+                                val fname = uiState.allFolders.firstOrNull { it.id == hoveredFolderId }?.name.orEmpty()
+                                "Suelta aquí para mover a «$fname»"
+                            } else {
+                                "Arrastra sobre una carpeta para mover o entre notas para ordenar"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = NexoOrange,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -377,8 +660,9 @@ fun NotesScreen(
                 ) {
                     uiState.allFolders.forEach { folder ->
                         val isSelected = uiState.selectedFolderId == folder.id
+                        val isDropHover = hoveredFolderId == folder.id
                         FilterChip(
-                            selected = isSelected,
+                            selected = isSelected || isDropHover,
                             onClick = {
                                 onFolderFilterChange(if (isSelected) null else folder.id)
                             },
@@ -386,10 +670,21 @@ fun NotesScreen(
                                 Icon(
                                     Icons.Filled.Folder,
                                     contentDescription = null,
+                                    tint = if (isDropHover) NexoOrange else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(16.dp)
                                 )
                             },
-                            label = { Text(folder.name) }
+                            label = { Text(folder.name) },
+                            border = if (isDropHover) {
+                                BorderStroke(2.dp, NexoOrange)
+                            } else {
+                                FilterChipDefaults.filterChipBorder(enabled = true, selected = isSelected)
+                            },
+                            modifier = Modifier
+                                .onGloballyPositioned { coords ->
+                                    folderChipBounds[folder.id] = coords.boundsInRoot()
+                                }
+                                .testTag("notes_folder_chip_${folder.id}")
                         )
                     }
                     uiState.allLabels.forEach { label ->
@@ -487,6 +782,9 @@ fun NotesScreen(
                     }
                 }
             } else if (uiState.viewMode == NoteViewMode.GRID) {
+                val canDragReorder = uiState.section == NoteSection.ACTIVE &&
+                    uiState.sortOrder == NoteSortOrder.MANUAL &&
+                    uiState.searchQuery.isBlank()
                 LazyVerticalStaggeredGrid(
                     columns = StaggeredGridCells.Fixed(2),
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
@@ -496,24 +794,139 @@ fun NotesScreen(
                         .fillMaxSize()
                         .testTag("notes_grid_view")
                 ) {
-                    items(uiState.visibleNotes, key = { it.id }) { note ->
+                    items(localNotesOrder, key = { it.id }) { note ->
+                        val isBeingDragged = draggingNoteId == note.id
+                        var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                        val openOrToggle: () -> Unit = {
+                            if (selectionMode) {
+                                selectedIds = if (note.id in selectedIds) {
+                                    selectedIds - note.id
+                                } else {
+                                    selectedIds + note.id
+                                }
+                            } else if (!note.isTrashed) {
+                                if (onOpenFullEditor != null) {
+                                    onOpenFullEditor(note, note.type)
+                                } else {
+                                    editorTarget = note
+                                    isCreatingNew = false
+                                }
+                            }
+                        }
+                        val cardModifier = Modifier
+                            .zIndex(if (isBeingDragged) 10f else 0f)
+                            .graphicsLayer {
+                                if (isBeingDragged && dragMoved) {
+                                    translationX = dragDelta.x
+                                    translationY = dragDelta.y
+                                    scaleX = 1.03f
+                                    scaleY = 1.03f
+                                    alpha = 0.94f
+                                }
+                            }
+                            .onGloballyPositioned { coords ->
+                                cardCoords = coords
+                                noteCardBounds[note.id] = coords.boundsInRoot()
+                            }
+                            .keepCardGesture(
+                                key1 = note.id,
+                                key2 = Triple(localNotesOrder.size, canDragReorder, selectionMode),
+                                enableDragAndLongPress = !note.isTrashed,
+                                onTap = openOrToggle,
+                                onDragStart = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    draggingNoteId = note.id
+                                    dragDelta = Offset.Zero
+                                    dragMoved = false
+                                    didReorderDuringDrag = false
+                                    hoveredFolderId = null
+                                },
+                                onDragMove = { localPos, amount, movedSlop ->
+                                    dragDelta += amount
+                                    dragMoved = movedSlop
+                                    if (movedSlop) {
+                                        val c = cardCoords
+                                        val fingerRoot = if (c != null && c.isAttached) {
+                                            c.localToRoot(localPos)
+                                        } else {
+                                            Offset.Zero
+                                        }
+                                        val hitFolder = folderChipBounds.entries
+                                            .firstOrNull { (_, r) -> r.contains(fingerRoot) }
+                                            ?.key
+                                        hoveredFolderId = hitFolder
+                                        if (hitFolder == null && canDragReorder && !selectionMode) {
+                                            val hitNoteId = noteCardBounds.entries
+                                                .firstOrNull { (k, r) -> k != note.id && r.contains(fingerRoot) }
+                                                ?.key
+                                            if (hitNoteId != null) {
+                                                val fromIdx = localNotesOrder.indexOfFirst { it.id == note.id }
+                                                val toIdx = localNotesOrder.indexOfFirst { it.id == hitNoteId }
+                                                if (fromIdx >= 0 && toIdx >= 0 &&
+                                                    localNotesOrder[fromIdx].isPinned == localNotesOrder[toIdx].isPinned
+                                                ) {
+                                                    val updated = localNotesOrder.toMutableList()
+                                                    val itemMoved = updated.removeAt(fromIdx)
+                                                    updated.add(toIdx, itemMoved)
+                                                    localNotesOrder = updated
+                                                    didReorderDuringDrag = true
+                                                    dragDelta = Offset.Zero
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                onDragEnd = { moved ->
+                                    val dropFolder = hoveredFolderId
+                                    val reordered = didReorderDuringDrag
+                                    val committedOrder = localNotesOrder.map { it.id }
+                                    draggingNoteId = null
+                                    dragDelta = Offset.Zero
+                                    dragMoved = false
+                                    didReorderDuringDrag = false
+                                    hoveredFolderId = null
+                                    when {
+                                        !moved -> {
+                                            selectedIds = if (note.id in selectedIds) {
+                                                selectedIds - note.id
+                                            } else {
+                                                selectedIds + note.id
+                                            }
+                                        }
+                                        dropFolder != null -> {
+                                            localNotesOrder = uiState.visibleNotes
+                                            onMoveNotesToFolderBatch(setOf(note.id), dropFolder)
+                                        }
+                                        reordered -> onReorderNotes(committedOrder)
+                                    }
+                                },
+                                onDragCancel = {
+                                    draggingNoteId = null
+                                    dragDelta = Offset.Zero
+                                    dragMoved = false
+                                    didReorderDuringDrag = false
+                                    hoveredFolderId = null
+                                    localNotesOrder = uiState.visibleNotes
+                                }
+                            )
+
                         NoteCardItem(
                             note = note,
                             folders = uiState.allFolders,
                             labels = uiState.allLabels,
                             isDarkTheme = isDarkTheme,
-                            onClick = {
-                                if (!note.isTrashed) {
-                                    editorTarget = note
-                                    isCreatingNew = false
-                                }
-                            },
+                            isSelected = note.id in selectedIds,
+                            searchQuery = uiState.searchQuery,
+                            externalModifier = cardModifier,
                             onRestore = { onRestoreNote(note.id) },
                             onDeleteForever = { onDeleteNotePermanently(note.id) }
                         )
                     }
                 }
             } else {
+                val canDragReorder = uiState.section == NoteSection.ACTIVE &&
+                    uiState.sortOrder == NoteSortOrder.MANUAL &&
+                    uiState.searchQuery.isBlank()
                 LazyColumn(
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -521,18 +934,130 @@ fun NotesScreen(
                         .fillMaxSize()
                         .testTag("notes_list_view")
                 ) {
-                    items(uiState.visibleNotes, key = { it.id }) { note ->
+                    items(localNotesOrder, key = { it.id }) { note ->
+                        val isBeingDragged = draggingNoteId == note.id
+                        var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                        val openOrToggle: () -> Unit = {
+                            if (selectionMode) {
+                                selectedIds = if (note.id in selectedIds) {
+                                    selectedIds - note.id
+                                } else {
+                                    selectedIds + note.id
+                                }
+                            } else if (!note.isTrashed) {
+                                if (onOpenFullEditor != null) {
+                                    onOpenFullEditor(note, note.type)
+                                } else {
+                                    editorTarget = note
+                                    isCreatingNew = false
+                                }
+                            }
+                        }
+                        val cardModifier = Modifier
+                            .zIndex(if (isBeingDragged) 10f else 0f)
+                            .graphicsLayer {
+                                if (isBeingDragged && dragMoved) {
+                                    translationX = dragDelta.x
+                                    translationY = dragDelta.y
+                                    scaleX = 1.02f
+                                    scaleY = 1.02f
+                                    alpha = 0.94f
+                                }
+                            }
+                            .onGloballyPositioned { coords ->
+                                cardCoords = coords
+                                noteCardBounds[note.id] = coords.boundsInRoot()
+                            }
+                            .keepCardGesture(
+                                key1 = note.id,
+                                key2 = Triple(localNotesOrder.size, canDragReorder, selectionMode),
+                                enableDragAndLongPress = !note.isTrashed,
+                                onTap = openOrToggle,
+                                onDragStart = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    draggingNoteId = note.id
+                                    dragDelta = Offset.Zero
+                                    dragMoved = false
+                                    didReorderDuringDrag = false
+                                    hoveredFolderId = null
+                                },
+                                onDragMove = { localPos, amount, movedSlop ->
+                                    dragDelta += amount
+                                    dragMoved = movedSlop
+                                    if (movedSlop) {
+                                        val c = cardCoords
+                                        val fingerRoot = if (c != null && c.isAttached) {
+                                            c.localToRoot(localPos)
+                                        } else {
+                                            Offset.Zero
+                                        }
+                                        val hitFolder = folderChipBounds.entries
+                                            .firstOrNull { (_, r) -> r.contains(fingerRoot) }
+                                            ?.key
+                                        hoveredFolderId = hitFolder
+                                        if (hitFolder == null && canDragReorder && !selectionMode) {
+                                            val hitNoteId = noteCardBounds.entries
+                                                .firstOrNull { (k, r) -> k != note.id && r.contains(fingerRoot) }
+                                                ?.key
+                                            if (hitNoteId != null) {
+                                                val fromIdx = localNotesOrder.indexOfFirst { it.id == note.id }
+                                                val toIdx = localNotesOrder.indexOfFirst { it.id == hitNoteId }
+                                                if (fromIdx >= 0 && toIdx >= 0 &&
+                                                    localNotesOrder[fromIdx].isPinned == localNotesOrder[toIdx].isPinned
+                                                ) {
+                                                    val updated = localNotesOrder.toMutableList()
+                                                    val itemMoved = updated.removeAt(fromIdx)
+                                                    updated.add(toIdx, itemMoved)
+                                                    localNotesOrder = updated
+                                                    didReorderDuringDrag = true
+                                                    dragDelta = Offset.Zero
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                onDragEnd = { moved ->
+                                    val dropFolder = hoveredFolderId
+                                    val reordered = didReorderDuringDrag
+                                    val committedOrder = localNotesOrder.map { it.id }
+                                    draggingNoteId = null
+                                    dragDelta = Offset.Zero
+                                    dragMoved = false
+                                    didReorderDuringDrag = false
+                                    hoveredFolderId = null
+                                    when {
+                                        !moved -> {
+                                            selectedIds = if (note.id in selectedIds) {
+                                                selectedIds - note.id
+                                            } else {
+                                                selectedIds + note.id
+                                            }
+                                        }
+                                        dropFolder != null -> {
+                                            localNotesOrder = uiState.visibleNotes
+                                            onMoveNotesToFolderBatch(setOf(note.id), dropFolder)
+                                        }
+                                        reordered -> onReorderNotes(committedOrder)
+                                    }
+                                },
+                                onDragCancel = {
+                                    draggingNoteId = null
+                                    dragDelta = Offset.Zero
+                                    dragMoved = false
+                                    didReorderDuringDrag = false
+                                    hoveredFolderId = null
+                                    localNotesOrder = uiState.visibleNotes
+                                }
+                            )
+
                         NoteCardItem(
                             note = note,
                             folders = uiState.allFolders,
                             labels = uiState.allLabels,
                             isDarkTheme = isDarkTheme,
-                            onClick = {
-                                if (!note.isTrashed) {
-                                    editorTarget = note
-                                    isCreatingNew = false
-                                }
-                            },
+                            isSelected = note.id in selectedIds,
+                            searchQuery = uiState.searchQuery,
+                            externalModifier = cardModifier,
                             onRestore = { onRestoreNote(note.id) },
                             onDeleteForever = { onDeleteNotePermanently(note.id) }
                         )
@@ -598,6 +1123,168 @@ fun NotesScreen(
         )
     }
 
+    if (showAppearanceDialog && selectedNotes.isNotEmpty()) {
+        val seed = selectedNotes.first()
+        NoteAppearancePickerDialog(
+            initialColor = seed.color,
+            initialBackground = seed.background,
+            isDarkTheme = isDarkTheme,
+            onDismiss = { showAppearanceDialog = false },
+            onApply = { c, bg ->
+                onApplyAppearanceBatch(selectedIds, c, bg)
+                showAppearanceDialog = false
+                selectedIds = emptySet()
+            }
+        )
+    }
+
+    if (showMoveToFolderDialog && selectedNotes.isNotEmpty()) {
+        var inlineFolderName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showMoveToFolderDialog = false },
+            title = { Text("Mover a carpeta") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onMoveNotesToFolderBatch(selectedIds, null)
+                                showMoveToFolderDialog = false
+                                selectedIds = emptySet()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.FolderOpen, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Sin carpeta")
+                        }
+                    }
+                    uiState.allFolders.forEach { folder ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onMoveNotesToFolderBatch(selectedIds, folder.id)
+                                    showMoveToFolderDialog = false
+                                    selectedIds = emptySet()
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Filled.Folder, null, tint = NexoOrange)
+                                Text(folder.name)
+                            }
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = inlineFolderName,
+                            onValueChange = { inlineFolderName = it },
+                            label = { Text("Nueva carpeta") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                onCreateFolder(inlineFolderName)
+                                inlineFolderName = ""
+                            },
+                            enabled = inlineFolderName.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = NexoOrange)
+                        ) { Text("Crear") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMoveToFolderDialog = false }) { Text("Cerrar") }
+            }
+        )
+    }
+
+    if (showLabelsAssignDialog && selectedNotes.isNotEmpty()) {
+        val initialLabels = remember(selectedNotes) {
+            selectedNotes.first().labelIds.toSet()
+        }
+        var workingLabels by remember(selectedNotes) { mutableStateOf(initialLabels) }
+        AlertDialog(
+            onDismissRequest = { showLabelsAssignDialog = false },
+            title = { Text("Etiquetas de las notas seleccionadas") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (uiState.allLabels.isEmpty()) {
+                        Text(
+                            "Primero crea alguna etiqueta desde el icono superior.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        uiState.allLabels.forEach { lbl ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        workingLabels = if (lbl.id in workingLabels) {
+                                            workingLabels - lbl.id
+                                        } else {
+                                            workingLabels + lbl.id
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                Checkbox(
+                                    checked = lbl.id in workingLabels,
+                                    onCheckedChange = { checked ->
+                                        workingLabels = if (checked) {
+                                            workingLabels + lbl.id
+                                        } else {
+                                            workingLabels - lbl.id
+                                        }
+                                    }
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(lbl.name)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onApplyLabelsBatch(selectedIds, workingLabels.toList())
+                        showLabelsAssignDialog = false
+                        selectedIds = emptySet()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = NexoOrange)
+                ) { Text("Aplicar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLabelsAssignDialog = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
     if (showEmptyTrashConfirm) {
         AlertDialog(
             onDismissRequest = { showEmptyTrashConfirm = false },
@@ -626,11 +1313,12 @@ private fun NoteCardItem(
     folders: List<NoteFolder>,
     labels: List<NoteLabel>,
     isDarkTheme: Boolean,
-    onClick: () -> Unit,
+    isSelected: Boolean = false,
+    searchQuery: String = "",
+    externalModifier: Modifier = Modifier,
     onRestore: () -> Unit,
     onDeleteForever: () -> Unit
 ) {
-    val bgArgb = if (isDarkTheme) note.color.darkColorArgb else note.color.lightColorArgb
     val folderName = remember(folders, note.folderId) {
         note.folderId?.let { id -> folders.firstOrNull { it.id == id }?.name }
     }
@@ -638,74 +1326,142 @@ private fun NoteCardItem(
         note.labelIds.mapNotNull { id -> labels.firstOrNull { it.id == id } }
     }
     val snippet = note.previewSnippet(maxLines = 6)
+    val photoCount = note.attachments.count {
+        it.kind == NoteAttachmentKind.PHOTO || it.kind == NoteAttachmentKind.DRAWING
+    }
+    val audioCount = note.attachments.count { it.kind == NoteAttachmentKind.AUDIO }
 
-    // Tarjeta limpia sin botón de tres puntos
+    val borderStroke = if (isSelected) {
+        BorderStroke(2.2.dp, NexoOrange)
+    } else {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    }
+
+    // Tarjeta limpia SIN botón de tres puntos
     Card(
-        onClick = onClick,
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(bgArgb)),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        border = borderStroke,
+        modifier = externalModifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
             .testTag("note_card_${note.id}")
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (note.title.isNotBlank() || note.isPinned) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = note.title.ifBlank { note.effectiveTitle() },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (note.isPinned && !note.isTrashed && !note.isArchived) {
-                        Icon(
-                            imageVector = Icons.Filled.PushPin,
-                            contentDescription = "Anclada",
-                            tint = NexoOrange,
-                            modifier = Modifier.size(16.dp)
+        Box(modifier = Modifier.fillMaxWidth()) {
+            NoteBackgroundSurfaceCanvas(
+                colorOption = note.color,
+                backgroundOption = note.background,
+                isDarkTheme = isDarkTheme,
+                modifier = Modifier.matchParentSize()
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (note.title.isNotBlank() || note.isPinned || isSelected || note.type == NoteType.CHECKLIST) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (note.type == NoteType.CHECKLIST) {
+                                Icon(
+                                    imageVector = Icons.Filled.Checklist,
+                                    contentDescription = null,
+                                    tint = NexoOrange,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            val rawTitle = note.title.ifBlank { note.effectiveTitle() }
+                            val highlightedTitle = remember(rawTitle, searchQuery) {
+                                com.example.engine.notes.NotesSearchEngine.highlightMatches(rawTitle, searchQuery)
+                            }
+                            Text(
+                                text = highlightedTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (note.isPinned && !note.isTrashed && !note.isArchived) {
+                                Icon(
+                                    imageVector = Icons.Filled.PushPin,
+                                    contentDescription = "Anclada",
+                                    tint = NexoOrange,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = "Seleccionada",
+                                    tint = NexoOrange,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (snippet.isNotBlank()) {
+                    val contextualSnippet = remember(note, snippet, searchQuery) {
+                        com.example.engine.notes.NotesSearchEngine.extractSnippetAroundFirstMatch(
+                            note = note,
+                            query = searchQuery,
+                            defaultSnippet = snippet
                         )
                     }
+                    val annotatedSnippet = remember(contextualSnippet, searchQuery) {
+                        com.example.engine.notes.NotesSearchEngine.highlightMatches(contextualSnippet, searchQuery)
+                    }
+                    Text(
+                        text = annotatedSnippet,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-            }
 
-            if (snippet.isNotBlank()) {
-                Text(
-                    text = snippet,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 6,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            if (folderName != null || noteLabels.isNotEmpty() || note.isUnlocated) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                if (folderName != null || noteLabels.isNotEmpty() || note.isUnlocated ||
+                    photoCount > 0 || audioCount > 0 || note.reminder?.enabled == true
                 ) {
-                    if (folderName != null) {
-                        NoteMetaTag(text = folderName, isAccent = true)
-                    }
-                    if (note.isUnlocated) {
-                        NoteMetaTag(text = "Sin ubicar", isAccent = false)
-                    }
-                    noteLabels.take(3).forEach { lbl ->
-                        NoteMetaTag(text = lbl.name, isAccent = false)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (folderName != null) {
+                            NoteMetaTag(text = folderName, isAccent = true)
+                        }
+                        if (note.isUnlocated) {
+                            NoteMetaTag(text = "Sin ubicar", isAccent = false)
+                        }
+                        if (photoCount > 0) {
+                            NoteMetaTag(text = "$photoCount img", isAccent = false)
+                        }
+                        if (audioCount > 0) {
+                            NoteMetaTag(text = "$audioCount audio", isAccent = false)
+                        }
+                        if (note.reminder?.enabled == true) {
+                            NoteMetaTag(text = "Recordatorio", isAccent = true)
+                        }
+                        noteLabels.take(3).forEach { lbl ->
+                            NoteMetaTag(text = lbl.name, isAccent = false)
+                        }
                     }
                 }
-            }
 
             if (note.isTrashed) {
                 val daysLeft = NotesRepository.daysRemainingInTrash(note.trashedAt)
@@ -735,6 +1491,7 @@ private fun NoteCardItem(
                         Text("Eliminar", color = MaterialTheme.colorScheme.error)
                     }
                 }
+            }
             }
         }
     }

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_quick_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/bg_widget_card"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingHorizontal="12dp"
+    android:paddingVertical="8dp">
+
+    <TextView
+        android:id="@+id/widget_quick_take_note"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:paddingHorizontal="6dp"
+        android:text="Tomar nota Nexo…"
+        android:textColor="#FF525866"
+        android:textSize="14sp" />
+
+    <ImageButton
+        android:id="@+id/widget_quick_checklist"
+        android:layout_width="36dp"
+        android:layout_height="36dp"
+        android:background="@android:color/transparent"
+        android:contentDescription="Nueva lista de casillas"
+        android:padding="6dp"
+        android:src="@drawable/ic_widget_checklist" />
+
+    <ImageButton
+        android:id="@+id/widget_quick_drawing"
+        android:layout_width="36dp"
+        android:layout_height="36dp"
+        android:background="@android:color/transparent"
+        android:contentDescription="Nuevo dibujo"
+        android:padding="6dp"
+        android:src="@drawable/ic_widget_draw" />
+
+    <ImageButton
+        android:id="@+id/widget_quick_audio"
+        android:layout_width="36dp"
+        android:layout_height="36dp"
+        android:background="@android:color/transparent"
+        android:contentDescription="Nueva nota de voz"
+        android:padding="6dp"
+        android:src="@drawable/ic_widget_mic" />
+
+    <ImageButton
+        android:id="@+id/widget_quick_photo"
+        android:layout_width="36dp"
+        android:layout_height="36dp"
+        android:background="@android:color/transparent"
+        android:contentDescription="Nueva fotografía"
+        android:padding="6dp"
+        android:src="@drawable/ic_widget_camera" />
+</LinearLayout>

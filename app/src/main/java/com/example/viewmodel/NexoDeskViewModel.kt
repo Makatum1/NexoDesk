@@ -85,6 +85,12 @@ enum class DocumentSortOrder(val spanishLabel: String) {
 sealed interface ActiveScreen {
     data object Browser : ActiveScreen
     data object Notes : ActiveScreen
+    data class NoteEditor(
+        val noteId: String,
+        val initialType: com.example.model.notes.NoteType = com.example.model.notes.NoteType.TEXT,
+        val searchQueryHighlight: String = "",
+        val returnToBrowser: Boolean = false
+    ) : ActiveScreen
     data object Templates : ActiveScreen
     data object Settings : ActiveScreen
     data object Scanner : ActiveScreen
@@ -99,6 +105,35 @@ sealed interface ActiveScreen {
         val startInEditMode: Boolean = false
     ) : ActiveScreen
 }
+
+sealed interface PreviewHomeItem {
+    val stableKey: String
+    val activityTimestamp: Long
+    val isPinnedInPreview: Boolean
+    val previewManualOrder: Int
+    val displayTitle: String
+
+    data class DocItem(val document: DocumentEntity) : PreviewHomeItem {
+        override val stableKey: String get() = "doc_${document.id}"
+        override val activityTimestamp: Long get() = maxOf(document.lastOpenedAt, document.lastModified)
+        override val isPinnedInPreview: Boolean get() = document.isPinnedInPreview
+        override val previewManualOrder: Int get() = document.previewManualOrder
+        override val displayTitle: String get() = document.title
+    }
+
+    data class NoteItem(val note: com.example.model.notes.NoteModel) : PreviewHomeItem {
+        override val stableKey: String get() = "note_${note.id}"
+        override val activityTimestamp: Long get() = maxOf(note.lastOpenedAt, note.updatedAt)
+        override val isPinnedInPreview: Boolean get() = note.isPinnedInPreview
+        override val previewManualOrder: Int get() = note.previewManualOrder
+        override val displayTitle: String get() = note.effectiveTitle()
+    }
+}
+
+data class UnifiedPreviewData(
+    val pinnedItems: List<PreviewHomeItem> = emptyList(),
+    val recentItems: List<PreviewHomeItem> = emptyList()
+)
 
 internal object DocumentBrowserListRules {
     /**
@@ -177,6 +212,84 @@ internal object DocumentBrowserListRules {
             deduplicated
         }
     }
+
+    fun computeUnifiedPreviewSections(
+        allDocs: List<DocumentEntity>,
+        allNotes: List<com.example.model.notes.NoteModel>,
+        folders: List<com.example.model.notes.NoteFolder>,
+        labels: List<com.example.model.notes.NoteLabel>,
+        query: String,
+        sort: DocumentSortOrder
+    ): UnifiedPreviewData {
+        val visibleDocs = computeVisibleDocuments(
+            allDocs = allDocs,
+            query = query,
+            filter = DocumentFilter.ALL,
+            folder = null,
+            sort = sort,
+            isGridView = false // devolvemos todos los únicos antes del límite 10 para respetar anclados
+        )
+        val folderNames = folders.associate { it.id to it.name }
+        val labelNames = labels.associate { it.id to it.name }
+        val foldedQuery = com.example.model.notes.NotesFilterRules.foldForSearch(query.trim())
+
+        val visibleNotes = allNotes.filter { note ->
+            if (note.isTrashed || note.isArchived || note.hiddenFromPreview) return@filter false
+            if (note.isCompletelyEmpty() && !note.isPinnedInPreview) return@filter false
+            if (foldedQuery.isEmpty()) return@filter true
+            val fName = note.folderId?.let { folderNames[it] }.orEmpty()
+            val lNames = note.labelIds.mapNotNull { labelNames[it] }
+            com.example.model.notes.NotesFilterRules
+                .foldForSearch(note.allSearchableText(fName, lNames))
+                .contains(foldedQuery)
+        }
+
+        val combined: List<PreviewHomeItem> = buildList {
+            visibleDocs.forEach { add(PreviewHomeItem.DocItem(it)) }
+            visibleNotes.forEach { add(PreviewHomeItem.NoteItem(it)) }
+        }
+
+        val pinned = combined
+            .filter { it.isPinnedInPreview }
+            .sortedWith(
+                compareBy<PreviewHomeItem> { it.previewManualOrder }
+                    .thenByDescending { it.activityTimestamp }
+            )
+
+        val unpinnedSorted = when (sort) {
+            DocumentSortOrder.MODIFIED_DESC -> combined
+                .filterNot { it.isPinnedInPreview }
+                .sortedByDescending { it.activityTimestamp }
+            DocumentSortOrder.NAME_ASC -> combined
+                .filterNot { it.isPinnedInPreview }
+                .sortedBy { it.displayTitle.lowercase() }
+            DocumentSortOrder.SIZE_DESC -> combined
+                .filterNot { it.isPinnedInPreview }
+                .sortedWith(
+                    compareByDescending<PreviewHomeItem> {
+                        when (it) {
+                            is PreviewHomeItem.DocItem -> it.document.sizeBytes
+                            is PreviewHomeItem.NoteItem -> it.note.body.length.toLong()
+                        }
+                    }.thenByDescending { it.activityTimestamp }
+                )
+            DocumentSortOrder.FORMAT -> combined
+                .filterNot { it.isPinnedInPreview }
+                .sortedWith(
+                    compareBy<PreviewHomeItem> {
+                        when (it) {
+                            is PreviewHomeItem.DocItem -> it.document.formatExtension
+                            is PreviewHomeItem.NoteItem -> "nxn"
+                        }
+                    }.thenByDescending { it.activityTimestamp }
+                )
+        }
+
+        return UnifiedPreviewData(
+            pinnedItems = pinned,
+            recentItems = unpinnedSorted.take(10)
+        )
+    }
 }
 
 sealed interface PdfOperationUiState {
@@ -231,6 +344,7 @@ data class PdfViewerSearchState(
 
 data class BrowserUiState(
     val documents: List<DocumentEntity> = emptyList(),
+    val previewData: UnifiedPreviewData = UnifiedPreviewData(),
     val searchQuery: String = "",
     val filter: DocumentFilter = DocumentFilter.ALL,
     val selectedFolder: String? = null,
@@ -363,6 +477,12 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         initialValue = emptyList()
     )
 
+    private val notesDbSnapshotFlow = combine(
+        notesRepository.notesFlow,
+        notesRepository.foldersFlow,
+        notesRepository.labelsFlow
+    ) { notes, folders, labels -> Triple(notes, folders, labels) }
+
     val browserState: StateFlow<BrowserUiState> = combine(
         repository.documentsFlow,
         _searchQuery,
@@ -370,7 +490,8 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         _selectedFolder,
         _sortOrder,
         preferences.settings,
-        _isLoading
+        _isLoading,
+        notesDbSnapshotFlow
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val allDocs = values[0] as List<DocumentEntity>
@@ -380,6 +501,12 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         val sort = values[4] as DocumentSortOrder
         val settings = values[5] as UserSettings
         val loading = values[6] as Boolean
+        @Suppress("UNCHECKED_CAST")
+        val notesTriple = values[7] as Triple<
+            List<com.example.model.notes.NoteModel>,
+            List<com.example.model.notes.NoteFolder>,
+            List<com.example.model.notes.NoteLabel>
+            >
 
         val trashedCount = allDocs.count { it.isTrashed }
 
@@ -392,8 +519,18 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
             isGridView = settings.isGridView
         )
 
+        val previewData = DocumentBrowserListRules.computeUnifiedPreviewSections(
+            allDocs = allDocs,
+            allNotes = notesTriple.first,
+            folders = notesTriple.second,
+            labels = notesTriple.third,
+            query = query,
+            sort = sort
+        )
+
         BrowserUiState(
             documents = filteredDocs,
+            previewData = previewData,
             searchQuery = query,
             filter = filter,
             selectedFolder = if (filter == DocumentFilter.TRASH) null else folder,
@@ -407,12 +544,6 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = BrowserUiState(isLoading = true)
     )
-
-    private val notesDbSnapshotFlow = combine(
-        notesRepository.notesFlow,
-        notesRepository.foldersFlow,
-        notesRepository.labelsFlow
-    ) { notes, folders, labels -> Triple(notes, folders, labels) }
 
     private data class NotesFilterSnapshot(
         val section: NoteSection,
@@ -436,6 +567,27 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
             sortOrder = sortOrder
         )
     }
+
+    private val _activeNote = MutableStateFlow<com.example.model.notes.NoteModel?>(null)
+    val activeNote: StateFlow<com.example.model.notes.NoteModel?> = _activeNote.asStateFlow()
+
+    private val noteUndoStack = ArrayDeque<com.example.model.notes.NoteModel>()
+    private val noteRedoStack = ArrayDeque<com.example.model.notes.NoteModel>()
+
+    private val _noteCanUndo = MutableStateFlow(false)
+    val noteCanUndo: StateFlow<Boolean> = _noteCanUndo.asStateFlow()
+
+    private val _noteCanRedo = MutableStateFlow(false)
+    val noteCanRedo: StateFlow<Boolean> = _noteCanRedo.asStateFlow()
+
+    private var noteAutoSaveJob: kotlinx.coroutines.Job? = null
+    private var activeNoteReturnToBrowser: Boolean = false
+    private var activeNoteWasPersisted: Boolean = false
+
+    val noteAudioController = com.example.engine.notes.NoteAudioController(viewModelScope)
+
+    private val _pendingWidgetQuickAction = MutableStateFlow<String?>(null)
+    val pendingWidgetQuickAction: StateFlow<String?> = _pendingWidgetQuickAction.asStateFlow()
 
     val notesUiState: StateFlow<NotesUiState> = combine(
         notesDbSnapshotFlow,
@@ -1819,6 +1971,622 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
             notesRepository.deleteLabel(labelId)
             _snackbarMessage.value = "Etiqueta eliminada"
         }
+    }
+
+    // ---------------- Vista Previa unificada y acciones Fase 2 de Notas ----------------
+
+    fun toggleDocumentPinInPreview(doc: DocumentEntity) {
+        viewModelScope.launch {
+            val currentMaxOrder = (browserState.value.previewData.pinnedItems.maxOfOrNull { it.previewManualOrder } ?: -1) + 1
+            repository.togglePinInPreview(doc, nextOrderOverride = currentMaxOrder)
+            _snackbarMessage.value = if (!doc.isPinnedInPreview) {
+                "«${doc.title}» anclado en Vista Previa"
+            } else {
+                "«${doc.title}» desanclado"
+            }
+        }
+    }
+
+    fun toggleNotePinInPreview(note: com.example.model.notes.NoteModel) {
+        viewModelScope.launch {
+            val currentMaxOrder = (browserState.value.previewData.pinnedItems.maxOfOrNull { it.previewManualOrder } ?: -1) + 1
+            notesRepository.togglePinInPreview(note.id, nextOrderOverride = currentMaxOrder)
+            _snackbarMessage.value = if (!note.isPinnedInPreview) {
+                "«${note.effectiveTitle()}» anclada en Vista Previa"
+            } else {
+                "«${note.effectiveTitle()}» desanclada"
+            }
+        }
+    }
+
+    fun removeNoteFromPreview(note: com.example.model.notes.NoteModel) {
+        viewModelScope.launch {
+            notesRepository.removeFromPreview(note.id)
+            _snackbarMessage.value = "Quitada de Vista Previa (sigue guardada en Notas)"
+        }
+    }
+
+    fun reorderPreviewPinnedItems(orderedKeys: List<String>) {
+        viewModelScope.launch {
+            orderedKeys.forEachIndexed { index, key ->
+                when {
+                    key.startsWith("doc_") -> repository.setPreviewOrder(key.removePrefix("doc_"), index)
+                    key.startsWith("note_") -> notesRepository.setNotePreviewOrder(key.removePrefix("note_"), index)
+                }
+            }
+        }
+    }
+
+    fun reorderNotesInSection(orderedNoteIds: List<String>) {
+        viewModelScope.launch {
+            notesRepository.reorderNotesInSection(orderedNoteIds)
+        }
+    }
+
+    fun moveNoteToFolder(noteId: String, folderId: String?) {
+        viewModelScope.launch {
+            notesRepository.moveNoteToFolder(noteId, folderId)
+            _snackbarMessage.value = "Nota movida de carpeta"
+        }
+    }
+
+    fun setNotesPinnedBatch(noteIds: Set<String>, pinned: Boolean) {
+        if (noteIds.isEmpty()) return
+        viewModelScope.launch {
+            notesRepository.setPinnedBatch(noteIds, pinned)
+            _snackbarMessage.value = if (pinned) "Notas ancladas" else "Notas desancladas"
+        }
+    }
+
+    fun setNotesArchivedBatch(noteIds: Set<String>, archived: Boolean) {
+        if (noteIds.isEmpty()) return
+        viewModelScope.launch {
+            notesRepository.setArchivedBatch(noteIds, archived)
+            _snackbarMessage.value = if (archived) "Notas archivadas" else "Notas restauradas a Notas"
+        }
+    }
+
+    fun moveNotesToFolderBatch(noteIds: Set<String>, folderId: String?) {
+        if (noteIds.isEmpty()) return
+        viewModelScope.launch {
+            notesRepository.moveNotesToFolderBatch(noteIds, folderId)
+            _snackbarMessage.value = "Carpeta actualizada"
+        }
+    }
+
+    fun moveNotesToTrashBatch(noteIds: Set<String>) {
+        if (noteIds.isEmpty()) return
+        viewModelScope.launch {
+            notesRepository.moveNotesToTrashBatch(noteIds)
+            _snackbarMessage.value = if (noteIds.size == 1) {
+                "Nota movida a papelera (7 días)"
+            } else {
+                "${noteIds.size} notas movidas a papelera (7 días)"
+            }
+        }
+    }
+
+    fun applyNoteColorAndBackgroundBatch(
+        noteIds: Set<String>,
+        color: com.example.model.notes.NoteColorOption,
+        background: com.example.model.notes.NoteBackgroundOption
+    ) {
+        if (noteIds.isEmpty()) return
+        viewModelScope.launch {
+            notesRepository.applyColorAndBackgroundBatch(noteIds, color, background)
+        }
+    }
+
+    fun applyNoteLabelsBatch(noteIds: Set<String>, labelIds: List<String>) {
+        if (noteIds.isEmpty()) return
+        viewModelScope.launch {
+            notesRepository.applyLabelsBatch(noteIds, labelIds)
+        }
+    }
+
+    fun duplicateNotesBatch(noteIds: Set<String>) {
+        if (noteIds.isEmpty()) return
+        viewModelScope.launch {
+            val copies = notesRepository.duplicateNotes(noteIds)
+            _snackbarMessage.value = if (copies.size <= 1) "Copia de nota creada" else "${copies.size} copias creadas"
+        }
+    }
+
+    // ---------------- Editor completo de Notas Nexo + Formato .nxn + Autoguardado ----------------
+
+    fun openNoteEditor(
+        existingNote: com.example.model.notes.NoteModel?,
+        initialType: com.example.model.notes.NoteType = com.example.model.notes.NoteType.TEXT,
+        searchQueryHighlight: String = "",
+        returnToBrowser: Boolean = false
+    ) {
+        noteAutoSaveJob?.cancel()
+        noteUndoStack.clear()
+        noteRedoStack.clear()
+        activeNoteReturnToBrowser = returnToBrowser
+
+        viewModelScope.launch {
+            val loaded = if (existingNote != null) {
+                notesRepository.getNoteById(existingNote.id) ?: existingNote
+            } else {
+                val allExisting = notesUiState.value.visibleNotes
+                val nextManualOrder = (allExisting.minOfOrNull { it.manualOrder } ?: 0) - 1
+                val activeFolderId = if (!returnToBrowser) _noteFolderId.value else null
+                val activeLabelId = if (!returnToBrowser) _noteLabelId.value else null
+                val seedChecklist = if (initialType == com.example.model.notes.NoteType.CHECKLIST) {
+                    listOf(com.example.model.notes.NoteChecklistItem(orderIndex = 0))
+                } else {
+                    emptyList()
+                }
+                com.example.model.notes.NoteModel(
+                    type = initialType,
+                    checklist = seedChecklist,
+                    folderId = activeFolderId,
+                    labelIds = listOfNotNull(activeLabelId),
+                    manualOrder = nextManualOrder
+                )
+            }
+            val now = System.currentTimeMillis()
+            val prepared = if (existingNote != null) {
+                loaded.copy(lastOpenedAt = now).also { updated ->
+                    notesRepository.saveNote(updated)
+                }
+            } else {
+                loaded
+            }
+            activeNoteWasPersisted = existingNote != null
+            _activeNote.value = prepared
+            syncNoteUndoRedoFlags()
+            _activeScreen.value = ActiveScreen.NoteEditor(
+                noteId = prepared.id,
+                initialType = prepared.type,
+                searchQueryHighlight = searchQueryHighlight,
+                returnToBrowser = returnToBrowser
+            )
+        }
+    }
+
+    fun updateActiveNote(
+        pushUndo: Boolean = true,
+        transform: (com.example.model.notes.NoteModel) -> com.example.model.notes.NoteModel
+    ) {
+        val current = _activeNote.value ?: return
+        val next = transform(current).copy(updatedAt = System.currentTimeMillis())
+        if (next == current) return
+        if (pushUndo) {
+            if (noteUndoStack.size >= 60) noteUndoStack.removeFirst()
+            noteUndoStack.addLast(current)
+            noteRedoStack.clear()
+        }
+        _activeNote.value = next
+        syncNoteUndoRedoFlags()
+        scheduleActiveNoteAutoSave()
+    }
+
+    fun undoNoteEdit() {
+        val prev = noteUndoStack.removeLastOrNull() ?: return
+        _activeNote.value?.let { noteRedoStack.addLast(it) }
+        _activeNote.value = prev.copy(updatedAt = System.currentTimeMillis())
+        syncNoteUndoRedoFlags()
+        scheduleActiveNoteAutoSave()
+    }
+
+    fun redoNoteEdit() {
+        val next = noteRedoStack.removeLastOrNull() ?: return
+        _activeNote.value?.let { noteUndoStack.addLast(it) }
+        _activeNote.value = next.copy(updatedAt = System.currentTimeMillis())
+        syncNoteUndoRedoFlags()
+        scheduleActiveNoteAutoSave()
+    }
+
+    fun flushActiveNoteAutoSave() {
+        val current = _activeNote.value ?: return
+        noteAutoSaveJob?.cancel()
+        if (current.isCompletelyEmpty() && !activeNoteWasPersisted) return
+        viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
+            persistAndSyncNote(current)
+        }
+    }
+
+    fun requestExitNoteEditor(onNeedSafPicker: (com.example.model.notes.NoteModel) -> Unit) {
+        noteAutoSaveJob?.cancel()
+        val current = _activeNote.value ?: run {
+            navigateAfterNoteEditor()
+            return
+        }
+        viewModelScope.launch {
+            if (current.isCompletelyEmpty()) {
+                if (activeNoteWasPersisted || notesRepository.getNoteById(current.id) != null) {
+                    notesRepository.deleteNotePermanently(current.id)
+                }
+                clearActiveNoteState()
+                navigateAfterNoteEditor()
+                return@launch
+            }
+            val saved = persistAndSyncNote(current)
+            val dismissedOnce = saved.id in settingsFlow.value.dismissedNoteLocationIds
+            if (saved.isUnlocated && !dismissedOnce) {
+                onNeedSafPicker(saved)
+            } else {
+                clearActiveNoteState()
+                navigateAfterNoteEditor()
+            }
+        }
+    }
+
+    fun onNoteSafPickerCancelled(noteId: String, exitEditorAfterCancel: Boolean) {
+        viewModelScope.launch {
+            preferences.markNoteLocationPromptDismissed(noteId)
+            val current = _activeNote.value
+            if (current != null && current.id == noteId && !current.isCompletelyEmpty()) {
+                persistAndSyncNote(current)
+            }
+            _snackbarMessage.value = "Nota guardada en «Sin ubicar»"
+            if (exitEditorAfterCancel && _activeScreen.value is ActiveScreen.NoteEditor) {
+                clearActiveNoteState()
+                navigateAfterNoteEditor()
+            }
+        }
+    }
+
+    fun relocateNoteToSafUri(
+        noteId: String,
+        newUri: android.net.Uri,
+        resolvedDisplayName: String?,
+        exitEditorAfterSave: Boolean = false
+    ) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val current = _activeNote.value?.takeIf { it.id == noteId }
+                ?: notesRepository.getNoteById(noteId)
+                ?: return@launch
+            val toSave = if (!current.isCompletelyEmpty() || !current.isUnlocated) {
+                notesRepository.saveNote(current)
+            } else {
+                current
+            }
+            val folderName = notesRepository.getAllFoldersSnapshot()
+                .firstOrNull { it.id == toSave.folderId }?.name
+
+            val res = com.example.engine.notes.NoteNxnCodec.relocateNoteToNewUri(
+                context = ctx,
+                note = toSave,
+                oldUriString = toSave.savedFileUri,
+                newUri = newUri,
+                newDisplayName = resolvedDisplayName,
+                folderName = folderName
+            )
+            if (res.success && !res.newUriString.isNullOrBlank()) {
+                notesRepository.updateNoteSavedLocation(toSave.id, res.newUriString, res.displayName)
+                if (_activeNote.value?.id == toSave.id) {
+                    _activeNote.value = _activeNote.value?.copy(
+                        savedFileUri = res.newUriString,
+                        savedDisplayName = res.displayName
+                    )
+                }
+            }
+            _snackbarMessage.value = res.message
+            if (exitEditorAfterSave && res.success && _activeScreen.value is ActiveScreen.NoteEditor) {
+                clearActiveNoteState()
+                navigateAfterNoteEditor()
+            }
+        }
+    }
+
+    fun importAndOpenNxnUri(uri: android.net.Uri, displayName: String?) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val folders = notesRepository.getAllFoldersSnapshot()
+            val result = com.example.engine.notes.NoteNxnCodec.readNoteFromUri(
+                context = ctx,
+                sourceUri = uri,
+                existingFolders = folders,
+                resolvedDisplayName = displayName
+            )
+            result.onSuccess { imported ->
+                val saved = notesRepository.saveNote(imported)
+                openNoteEditor(existingNote = saved, initialType = saved.type, returnToBrowser = false)
+            }.onFailure { err ->
+                _snackbarMessage.value = "No se pudo abrir .nxn: ${err.localizedMessage ?: "archivo inválido"}"
+            }
+        }
+    }
+
+    fun moveActiveOrSelectedNoteToTrash(noteId: String) {
+        noteAutoSaveJob?.cancel()
+        viewModelScope.launch {
+            notesRepository.moveNoteToTrash(noteId)
+            _snackbarMessage.value = "Nota movida a papelera (se conserva 7 días)"
+            if (_activeScreen.value is ActiveScreen.NoteEditor) {
+                clearActiveNoteState()
+                navigateAfterNoteEditor()
+            }
+        }
+    }
+
+    fun duplicateSingleNoteAndNotify(note: com.example.model.notes.NoteModel) {
+        viewModelScope.launch {
+            persistAndSyncNote(note)
+            val copies = notesRepository.duplicateNotes(setOf(note.id))
+            _snackbarMessage.value = if (copies.isNotEmpty()) "Copia de nota creada" else "No se pudo copiar"
+        }
+    }
+
+    private fun scheduleActiveNoteAutoSave() {
+        noteAutoSaveJob?.cancel()
+        val snapshot = _activeNote.value ?: return
+        if (snapshot.isCompletelyEmpty() && !activeNoteWasPersisted) return
+        noteAutoSaveJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(350)
+            persistAndSyncNote(_activeNote.value ?: return@launch)
+        }
+    }
+
+    private suspend fun persistAndSyncNote(note: com.example.model.notes.NoteModel): com.example.model.notes.NoteModel {
+        val saved = notesRepository.saveNote(note)
+        activeNoteWasPersisted = true
+        if (_activeNote.value?.id == saved.id) {
+            _activeNote.value = _activeNote.value?.copy(
+                updatedAt = saved.updatedAt,
+                lastOpenedAt = saved.lastOpenedAt
+            )
+        }
+        if (!saved.isUnlocated) {
+            syncNoteToSafUriIfLocated(saved)
+        }
+        return saved
+    }
+
+    private suspend fun syncNoteToSafUriIfLocated(note: com.example.model.notes.NoteModel) {
+        val uriStr = note.savedFileUri ?: return
+        val ctx = getApplication<Application>()
+        val uri = runCatching { android.net.Uri.parse(uriStr) }.getOrNull() ?: return
+        val folderName = notesRepository.getAllFoldersSnapshot()
+            .firstOrNull { it.id == note.folderId }?.name
+        com.example.engine.notes.NoteNxnCodec.writeNoteToUri(ctx, note, uri, folderName)
+    }
+
+    private fun syncNoteUndoRedoFlags() {
+        _noteCanUndo.value = noteUndoStack.isNotEmpty()
+        _noteCanRedo.value = noteRedoStack.isNotEmpty()
+    }
+
+    private fun clearActiveNoteState() {
+        noteAutoSaveJob?.cancel()
+        noteAudioController.releaseAll()
+        _activeNote.value = null
+        noteUndoStack.clear()
+        noteRedoStack.clear()
+        _noteCanUndo.value = false
+        _noteCanRedo.value = false
+        activeNoteWasPersisted = false
+    }
+
+    fun consumeWidgetQuickAction() {
+        _pendingWidgetQuickAction.value = null
+    }
+
+    fun openNoteById(noteId: String, returnToBrowser: Boolean = false) {
+        viewModelScope.launch {
+            val found = notesRepository.getNoteById(noteId)
+            if (found != null && !found.isTrashed) {
+                openNoteEditor(existingNote = found, initialType = found.type, returnToBrowser = returnToBrowser)
+            } else {
+                navigateToNotes()
+            }
+        }
+    }
+
+    fun handleNoteWidgetAction(action: String, noteId: String?) {
+        when (action) {
+            com.example.notes.widgets.NexoNotesWidgetContract.ACTION_OPEN_NOTES -> navigateToNotes()
+            com.example.notes.widgets.NexoNotesWidgetContract.ACTION_OPEN_NOTE -> {
+                if (!noteId.isNullOrBlank()) openNoteById(noteId, returnToBrowser = false)
+                else navigateToNotes()
+            }
+            com.example.notes.widgets.NexoNotesWidgetContract.ACTION_NEW_TEXT -> {
+                openNoteEditor(null, com.example.model.notes.NoteType.TEXT, returnToBrowser = false)
+            }
+            com.example.notes.widgets.NexoNotesWidgetContract.ACTION_NEW_CHECKLIST -> {
+                openNoteEditor(null, com.example.model.notes.NoteType.CHECKLIST, returnToBrowser = false)
+            }
+            com.example.notes.widgets.NexoNotesWidgetContract.ACTION_NEW_DRAWING,
+            com.example.notes.widgets.NexoNotesWidgetContract.ACTION_NEW_PHOTO,
+            com.example.notes.widgets.NexoNotesWidgetContract.ACTION_NEW_AUDIO -> {
+                openNoteEditor(null, com.example.model.notes.NoteType.TEXT, returnToBrowser = false)
+                _pendingWidgetQuickAction.value = action
+            }
+        }
+    }
+
+    fun attachPhotoFileToActiveNote(photoFile: java.io.File) {
+        val note = _activeNote.value ?: return
+        val att = com.example.engine.notes.NoteMediaAndAudioEngine.saveCapturedPhotoFile(note.id, photoFile) ?: return
+        updateActiveNote(pushUndo = true) { cur ->
+            cur.copy(attachments = cur.attachments + att.copy(orderIndex = cur.attachments.size))
+        }
+    }
+
+    fun importImageUriToActiveNote(uri: android.net.Uri) {
+        val note = _activeNote.value ?: return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            com.example.engine.notes.NoteMediaAndAudioEngine.importImageFromUri(ctx, note.id, uri)
+                .onSuccess { att ->
+                    updateActiveNote(pushUndo = true) { cur ->
+                        cur.copy(attachments = cur.attachments + att.copy(orderIndex = cur.attachments.size))
+                    }
+                }
+                .onFailure { ex ->
+                    _snackbarMessage.value = ex.localizedMessage ?: "No se pudo adjuntar la imagen"
+                }
+        }
+    }
+
+    fun saveDrawingBitmapToActiveNote(bitmap: android.graphics.Bitmap, existingAttachmentId: String? = null) {
+        val note = _activeNote.value ?: return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            com.example.engine.notes.NoteMediaAndAudioEngine.saveDrawingBitmap(
+                context = ctx,
+                noteId = note.id,
+                bitmap = bitmap,
+                existingAttachmentId = existingAttachmentId
+            ).onSuccess { att ->
+                updateActiveNote(pushUndo = true) { cur ->
+                    val updatedList = if (existingAttachmentId != null && cur.attachments.any { it.id == existingAttachmentId }) {
+                        cur.attachments.map { if (it.id == existingAttachmentId) att.copy(orderIndex = it.orderIndex) else it }
+                    } else {
+                        cur.attachments + att.copy(orderIndex = cur.attachments.size)
+                    }
+                    cur.copy(attachments = updatedList)
+                }
+            }.onFailure { ex ->
+                _snackbarMessage.value = ex.localizedMessage ?: "No se pudo guardar el dibujo"
+            }
+        }
+    }
+
+    fun toggleActiveNoteVoiceRecording() {
+        val note = _activeNote.value ?: return
+        val ctx = getApplication<Application>()
+        if (noteAudioController.isRecording.value) {
+            noteAudioController.stopRecording()
+                .onSuccess { att ->
+                    updateActiveNote(pushUndo = true) { cur ->
+                        cur.copy(attachments = cur.attachments + att.copy(orderIndex = cur.attachments.size))
+                    }
+                }
+                .onFailure { ex ->
+                    _snackbarMessage.value = ex.localizedMessage ?: "Error al finalizar grabación"
+                }
+        } else {
+            noteAudioController.startRecording(ctx, note.id)
+                .onFailure { ex ->
+                    _snackbarMessage.value = ex.localizedMessage ?: "No se pudo iniciar la grabación"
+                }
+        }
+    }
+
+    fun importAudioUriToActiveNote(uri: android.net.Uri) {
+        val note = _activeNote.value ?: return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            com.example.engine.notes.NoteMediaAndAudioEngine.importAudioFromUri(ctx, note.id, uri)
+                .onSuccess { att ->
+                    updateActiveNote(pushUndo = true) { cur ->
+                        cur.copy(attachments = cur.attachments + att.copy(orderIndex = cur.attachments.size))
+                    }
+                }
+                .onFailure { ex ->
+                    _snackbarMessage.value = ex.localizedMessage ?: "No se pudo adjuntar el audio"
+                }
+        }
+    }
+
+    fun saveReminderForNote(noteId: String, reminder: com.example.model.notes.NoteReminder) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val active = _activeNote.value
+            if (active != null && active.id == noteId) {
+                updateActiveNote(pushUndo = true) { cur -> cur.copy(reminder = reminder) }
+                val updated = active.copy(reminder = reminder)
+                com.example.notes.NoteReminderScheduler.scheduleNoteReminder(ctx, updated)
+            } else {
+                val existing = notesRepository.getNoteById(noteId) ?: return@launch
+                notesRepository.saveNote(existing.copy(reminder = reminder))
+            }
+            _snackbarMessage.value = "Recordatorio guardado"
+        }
+    }
+
+    fun removeReminderForNote(noteId: String) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            com.example.notes.NoteReminderScheduler.cancelNoteReminder(ctx, noteId)
+            val active = _activeNote.value
+            if (active != null && active.id == noteId) {
+                updateActiveNote(pushUndo = true) { cur -> cur.copy(reminder = null) }
+            } else {
+                val existing = notesRepository.getNoteById(noteId) ?: return@launch
+                notesRepository.saveNote(existing.copy(reminder = null))
+            }
+            _snackbarMessage.value = "Recordatorio eliminado"
+        }
+    }
+
+    fun buildNoteShareChooser(
+        note: com.example.model.notes.NoteModel,
+        format: com.example.engine.notes.NoteSendFormat,
+        onChooserReady: (android.content.Intent) -> Unit
+    ) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val allFolders = notesRepository.getAllFoldersSnapshot()
+            val allLabels = notesUiState.value.allLabels
+            val folderName = note.folderId?.let { fid -> allFolders.firstOrNull { it.id == fid }?.name }
+            val labelNames = note.labelIds.mapNotNull { lid -> allLabels.firstOrNull { it.id == lid }?.name }
+
+            when (format) {
+                com.example.engine.notes.NoteSendFormat.TEXT -> {
+                    val intent = com.example.engine.notes.NoteShareAndPdfExporter.buildTextShareChooser(
+                        context = ctx,
+                        note = note,
+                        folderName = folderName,
+                        labelNames = labelNames
+                    )
+                    onChooserReady(intent)
+                }
+                com.example.engine.notes.NoteSendFormat.PDF -> {
+                    com.example.engine.notes.NoteShareAndPdfExporter.buildPdfShareChooser(
+                        context = ctx,
+                        note = note,
+                        folderName = folderName,
+                        labelNames = labelNames
+                    ).onSuccess { chooser ->
+                        onChooserReady(chooser)
+                    }.onFailure { err ->
+                        _snackbarMessage.value = "No se pudo generar el PDF de la nota: ${err.localizedMessage ?: "error"}"
+                    }
+                }
+            }
+        }
+    }
+
+    fun exportAllNotesBackupToUri(targetUri: android.net.Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            com.example.engine.notes.NotesBackupEngine.exportBackupToUri(ctx, database.notesDao(), targetUri)
+                .onSuccess { count ->
+                    _snackbarMessage.value = "Copia de seguridad exportada ($count notas)"
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = "Error al exportar copia: ${err.localizedMessage ?: "desconocido"}"
+                }
+        }
+    }
+
+    fun importNotesBackupFromUri(sourceUri: android.net.Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            com.example.engine.notes.NotesBackupEngine.importBackupFromUri(ctx, database.notesDao(), sourceUri)
+                .onSuccess { summary ->
+                    _snackbarMessage.value =
+                        "Copia importada: +${summary.addedNotes} nuevas, ${summary.updatedNewerNotes} actualizadas, ${summary.keptExistingNotes} sin cambios"
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = "No se pudo importar la copia: ${err.localizedMessage ?: "archivo inválido"}"
+                }
+        }
+    }
+
+    override fun onCleared() {
+        noteAudioController.releaseAll()
+        super.onCleared()
+    }
+
+    private fun navigateAfterNoteEditor() {
+        _activeScreen.value = if (activeNoteReturnToBrowser) ActiveScreen.Browser else ActiveScreen.Notes
     }
 
     private fun clearUndoRedo() {

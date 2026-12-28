@@ -653,6 +653,20 @@ class DocumentRepository(
         dao.hideGroupFromPreview(entity.title, entity.formatExtension)
     }
 
+    suspend fun togglePinInPreview(entity: DocumentEntity, nextOrderOverride: Int? = null) = withContext(Dispatchers.IO) {
+        val nextPinned = !entity.isPinnedInPreview
+        val nextOrder = if (nextPinned) {
+            nextOrderOverride ?: ((dao.getNonTrashed().filter { it.isPinnedInPreview }.maxOfOrNull { it.previewManualOrder } ?: -1) + 1)
+        } else {
+            0
+        }
+        dao.setPinnedInPreview(entity.id, nextPinned, nextOrder)
+    }
+
+    suspend fun setPreviewOrder(docId: String, manualOrder: Int) = withContext(Dispatchers.IO) {
+        dao.setPreviewManualOrder(docId, manualOrder)
+    }
+
     suspend fun moveToTrash(entity: DocumentEntity) = withContext(Dispatchers.IO) {
         dao.moveToTrash(entity.id, System.currentTimeMillis())
     }

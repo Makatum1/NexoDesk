@@ -7,6 +7,8 @@ import com.example.model.notes.NoteFolder
 import com.example.model.notes.NoteLabel
 import com.example.model.notes.NoteModel
 import com.example.model.notes.NotesJsonSerializer
+import com.example.notes.NoteReminderScheduler
+import com.example.notes.widgets.NexoNotesWidgetContract
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -45,6 +47,14 @@ class NotesRepository(
         list.map { it.toModel() }
     }
 
+    suspend fun getNoteById(id: String): NoteModel? = withContext(Dispatchers.IO) {
+        dao.getNoteById(id)?.toModel()
+    }
+
+    suspend fun getAllFoldersSnapshot(): List<NoteFolder> = withContext(Dispatchers.IO) {
+        dao.getAllFoldersSnapshot().map { it.toModel() }
+    }
+
     suspend fun saveNote(note: NoteModel): NoteModel = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val updated = note.copy(
@@ -52,6 +62,14 @@ class NotesRepository(
             lastOpenedAt = maxOf(note.lastOpenedAt, now)
         )
         dao.upsertNote(NoteEntity.fromModel(updated))
+        runCatching {
+            if (!updated.isTrashed && updated.reminder?.enabled == true) {
+                NoteReminderScheduler.scheduleNoteReminder(context, updated)
+            } else {
+                NoteReminderScheduler.cancelNoteReminder(context, updated.id)
+            }
+            NexoNotesWidgetContract.notifyAllWidgetsChanged(context)
+        }
         updated
     }
 
@@ -65,6 +83,7 @@ class NotesRepository(
                 updatedAt = now
             )
         )
+        runCatching { NexoNotesWidgetContract.notifyAllWidgetsChanged(context) }
     }
 
     suspend fun toggleArchive(noteId: String) = withContext(Dispatchers.IO) {
@@ -78,11 +97,179 @@ class NotesRepository(
                 updatedAt = now
             )
         )
+        runCatching { NexoNotesWidgetContract.notifyAllWidgetsChanged(context) }
     }
 
     suspend fun moveNoteToFolder(noteId: String, folderId: String?) = withContext(Dispatchers.IO) {
         dao.setNoteFolder(noteId, folderId, System.currentTimeMillis())
     }
+
+    suspend fun togglePinInPreview(noteId: String, nextOrderOverride: Int? = null) = withContext(Dispatchers.IO) {
+        val all = dao.getAllNotesSnapshot()
+        val entity = all.firstOrNull { it.id == noteId } ?: return@withContext
+        val nextPinned = !entity.isPinnedInPreview
+        val nextOrder = if (nextPinned) {
+            nextOrderOverride ?: ((all.filter { it.isPinnedInPreview }.maxOfOrNull { it.previewManualOrder } ?: -1) + 1)
+        } else {
+            0
+        }
+        dao.setPinnedInPreview(noteId, nextPinned, nextOrder, System.currentTimeMillis())
+    }
+
+    suspend fun removeFromPreview(noteId: String) = withContext(Dispatchers.IO) {
+        dao.setHiddenFromPreview(noteId, true)
+    }
+
+    suspend fun setNotePreviewOrder(noteId: String, manualOrder: Int) = withContext(Dispatchers.IO) {
+        dao.setPreviewManualOrder(noteId, manualOrder)
+    }
+
+    suspend fun reorderNotesInSection(orderedNoteIds: List<String>) = withContext(Dispatchers.IO) {
+        orderedNoteIds.forEachIndexed { index, id ->
+            dao.setManualOrder(id, index)
+        }
+    }
+
+    suspend fun setPinnedBatch(noteIds: Set<String>, pinned: Boolean) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        noteIds.forEach { id ->
+            val entity = dao.getNoteById(id) ?: return@forEach
+            dao.upsertNote(
+                entity.copy(
+                    isPinned = pinned,
+                    isArchived = if (pinned) false else entity.isArchived,
+                    updatedAt = now
+                )
+            )
+        }
+    }
+
+    suspend fun setArchivedBatch(noteIds: Set<String>, archived: Boolean) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        noteIds.forEach { id ->
+            val entity = dao.getNoteById(id) ?: return@forEach
+            dao.upsertNote(
+                entity.copy(
+                    isArchived = archived,
+                    isPinned = if (archived) false else entity.isPinned,
+                    updatedAt = now
+                )
+            )
+        }
+    }
+
+    suspend fun moveNotesToFolderBatch(noteIds: Set<String>, folderId: String?) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        noteIds.forEach { id ->
+            dao.setNoteFolder(id, folderId, now)
+        }
+    }
+
+    suspend fun moveNotesToTrashBatch(noteIds: Set<String>, nowMillis: Long = System.currentTimeMillis()) =
+        withContext(Dispatchers.IO) {
+            noteIds.forEach { id ->
+                val entity = dao.getNoteById(id) ?: return@forEach
+                dao.upsertNote(
+                    entity.copy(
+                        isTrashed = true,
+                        trashedAt = nowMillis,
+                        isPinned = false,
+                        isPinnedInPreview = false,
+                        updatedAt = nowMillis
+                    )
+                )
+            }
+        }
+
+    suspend fun applyColorAndBackgroundBatch(
+        noteIds: Set<String>,
+        color: com.example.model.notes.NoteColorOption,
+        background: com.example.model.notes.NoteBackgroundOption
+    ) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        noteIds.forEach { id ->
+            val entity = dao.getNoteById(id) ?: return@forEach
+            dao.upsertNote(
+                entity.copy(
+                    colorName = color.name,
+                    backgroundName = background.name,
+                    updatedAt = now
+                )
+            )
+        }
+    }
+
+    suspend fun applyLabelsBatch(noteIds: Set<String>, labelIds: List<String>) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val encoded = NotesJsonSerializer.encodeStringList(labelIds)
+        noteIds.forEach { id ->
+            val entity = dao.getNoteById(id) ?: return@forEach
+            dao.upsertNote(
+                entity.copy(
+                    labelIdsJson = encoded,
+                    updatedAt = now
+                )
+            )
+        }
+    }
+
+    suspend fun duplicateNotes(noteIds: Set<String>): List<NoteModel> = withContext(Dispatchers.IO) {
+        val created = mutableListOf<NoteModel>()
+        val existingAll = dao.getAllNotesSnapshot()
+        var nextManualOrder = (existingAll.minOfOrNull { it.manualOrder } ?: 0) - 1
+        noteIds.forEach { sourceId ->
+            val source = dao.getNoteById(sourceId)?.toModel() ?: return@forEach
+            val newId = UUID.randomUUID().toString()
+            val now = System.currentTimeMillis()
+            val newMediaDir = File(context.filesDir, "NexoNotesMedia/$newId").apply { mkdirs() }
+            val clonedAttachments = source.attachments.mapIndexed { idx, att ->
+                val srcFile = File(att.localPath)
+                val destPath = if (srcFile.exists()) {
+                    val dst = File(newMediaDir, "${idx}_${srcFile.name}")
+                    runCatching { srcFile.copyTo(dst, overwrite = true) }
+                    dst.absolutePath
+                } else {
+                    att.localPath
+                }
+                att.copy(
+                    id = UUID.randomUUID().toString(),
+                    localPath = destPath
+                )
+            }
+            val copyTitle = if (source.title.isBlank()) "" else "${source.title} (copia)"
+            val cloned = source.copy(
+                id = newId,
+                title = copyTitle,
+                attachments = clonedAttachments,
+                isPinned = false,
+                isPinnedInPreview = false,
+                hiddenFromPreview = false,
+                previewManualOrder = 0,
+                manualOrder = nextManualOrder--,
+                savedFileUri = null,
+                savedDisplayName = null,
+                reminder = null,
+                createdAt = now,
+                updatedAt = now,
+                lastOpenedAt = now
+            )
+            dao.upsertNote(NoteEntity.fromModel(cloned))
+            created += cloned
+        }
+        created
+    }
+
+    suspend fun updateNoteSavedLocation(noteId: String, uriString: String?, displayName: String?) =
+        withContext(Dispatchers.IO) {
+            val entity = dao.getNoteById(noteId) ?: return@withContext
+            dao.upsertNote(
+                entity.copy(
+                    savedFileUri = uriString,
+                    savedDisplayName = displayName,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
 
     suspend fun moveNoteToTrash(noteId: String, nowMillis: Long = System.currentTimeMillis()) =
         withContext(Dispatchers.IO) {
@@ -96,31 +283,45 @@ class NotesRepository(
                     updatedAt = nowMillis
                 )
             )
+            runCatching {
+                NoteReminderScheduler.cancelNoteReminder(context, noteId)
+                NexoNotesWidgetContract.notifyAllWidgetsChanged(context)
+            }
         }
 
     suspend fun restoreNoteFromTrash(noteId: String) = withContext(Dispatchers.IO) {
         val entity = dao.getNoteById(noteId) ?: return@withContext
-        dao.upsertNote(
-            entity.copy(
-                isTrashed = false,
-                trashedAt = null,
-                updatedAt = System.currentTimeMillis()
-            )
+        val restored = entity.copy(
+            isTrashed = false,
+            trashedAt = null,
+            updatedAt = System.currentTimeMillis()
         )
+        dao.upsertNote(restored)
+        runCatching {
+            val model = restored.toModel()
+            if (model.reminder?.enabled == true) {
+                NoteReminderScheduler.scheduleNoteReminder(context, model)
+            }
+            NexoNotesWidgetContract.notifyAllWidgetsChanged(context)
+        }
     }
 
     suspend fun deleteNotePermanently(noteId: String) = withContext(Dispatchers.IO) {
         val entity = dao.getNoteById(noteId) ?: return@withContext
+        runCatching { NoteReminderScheduler.cancelNoteReminder(context, noteId) }
         cleanupOwnedFilesForNote(entity.toModel())
         dao.deleteNoteById(noteId)
+        runCatching { NexoNotesWidgetContract.notifyAllWidgetsChanged(context) }
     }
 
     suspend fun emptyTrash(): Int = withContext(Dispatchers.IO) {
         val trashed = dao.getAllTrashedNotes()
         trashed.forEach { entity ->
+            runCatching { NoteReminderScheduler.cancelNoteReminder(context, entity.id) }
             cleanupOwnedFilesForNote(entity.toModel())
             dao.deleteNoteById(entity.id)
         }
+        runCatching { NexoNotesWidgetContract.notifyAllWidgetsChanged(context) }
         trashed.size
     }
 

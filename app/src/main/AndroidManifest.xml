@@ -6,6 +6,13 @@
         android:name="android.hardware.camera"
         android:required="false" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
@@ -129,6 +136,8 @@
                 <data android:pathPattern=".*\\.ppt" />
                 <data android:pathPattern=".*\\.pot" />
                 <data android:pathPattern=".*\\.pps" />
+                <data android:pathPattern=".*\\.nxn" />
+                <data android:pathPattern=".*\\.nxbackup" />
             </intent-filter>
         </activity>
 
@@ -141,6 +150,46 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <receiver
+            android:name="com.example.notes.NoteReminderReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="com.example.nexodesk.NOTE_REMINDER_ALARM" />
+                <action android:name="com.example.nexodesk.NOTE_REMINDER_GEOFENCE" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name="com.example.notes.widgets.NexoNotesListWidgetProvider"
+            android:exported="true"
+            android:label="Notas Nexo — Lista">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_notes_list_info" />
+        </receiver>
+
+        <service
+            android:name="com.example.notes.widgets.NexoNotesListRemoteViewsService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
+
+        <receiver
+            android:name="com.example.notes.widgets.NexoNotesQuickBarWidgetProvider"
+            android:exported="true"
+            android:label="Notas Nexo — Barra rápida">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_notes_quick_bar_info" />
+        </receiver>
     </application>
 
 </manifest>

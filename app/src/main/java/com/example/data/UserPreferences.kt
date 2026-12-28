@@ -40,7 +40,8 @@ data class UserSettings(
     val savedSignatures: List<SavedSignature> = emptyList(),
     val appLockEnabled: Boolean = false,
     val appLockPinHash: String = "",
-    val useBiometricUnlock: Boolean = true
+    val useBiometricUnlock: Boolean = true,
+    val dismissedNoteLocationIds: Set<String> = emptySet()
 ) {
     val isGridView: Boolean
         get() = viewMode == DocumentViewMode.GRID
@@ -61,6 +62,7 @@ class UserPreferencesRepository(private val context: Context) {
         val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
         val APP_LOCK_PIN_HASH = stringPreferencesKey("app_lock_pin_hash")
         val USE_BIOMETRIC_UNLOCK = booleanPreferencesKey("use_biometric_unlock")
+        val DISMISSED_NOTE_LOC_IDS_JSON = stringPreferencesKey("dismissed_note_loc_ids_json")
     }
 
     val settings: Flow<UserSettings> = context.nexoDeskDataStore.data.map { prefs ->
@@ -85,7 +87,8 @@ class UserPreferencesRepository(private val context: Context) {
             savedSignatures = decodeSignatures(prefs[Keys.SAVED_SIGNATURES_JSON]),
             appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
             appLockPinHash = prefs[Keys.APP_LOCK_PIN_HASH] ?: "",
-            useBiometricUnlock = prefs[Keys.USE_BIOMETRIC_UNLOCK] ?: true
+            useBiometricUnlock = prefs[Keys.USE_BIOMETRIC_UNLOCK] ?: true,
+            dismissedNoteLocationIds = decodeStringList(prefs[Keys.DISMISSED_NOTE_LOC_IDS_JSON]).toSet()
         )
     }
 
@@ -119,6 +122,16 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setNoteViewMode(mode: NoteViewMode) {
         context.nexoDeskDataStore.edit { it[Keys.NOTE_VIEW_MODE] = mode.name }
+    }
+
+    suspend fun markNoteLocationPromptDismissed(noteId: String) {
+        context.nexoDeskDataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.DISMISSED_NOTE_LOC_IDS_JSON]).toMutableList()
+            if (noteId !in current) {
+                current.add(noteId)
+                prefs[Keys.DISMISSED_NOTE_LOC_IDS_JSON] = encodeStringList(current)
+            }
+        }
     }
 
     suspend fun addCustomFolder(folderName: String) {

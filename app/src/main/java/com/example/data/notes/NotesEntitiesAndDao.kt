@@ -167,6 +167,18 @@ interface NotesDao {
     @Query("UPDATE notes SET folderId = :folderId, updatedAt = :updatedAt WHERE id = :noteId")
     suspend fun setNoteFolder(noteId: String, folderId: String?, updatedAt: Long)
 
+    @Query("UPDATE notes SET isPinnedInPreview = :pinned, previewManualOrder = :manualOrder, hiddenFromPreview = CASE WHEN :pinned = 1 THEN 0 ELSE hiddenFromPreview END, updatedAt = :updatedAt WHERE id = :noteId")
+    suspend fun setPinnedInPreview(noteId: String, pinned: Boolean, manualOrder: Int, updatedAt: Long)
+
+    @Query("UPDATE notes SET hiddenFromPreview = :hidden, isPinnedInPreview = CASE WHEN :hidden = 1 THEN 0 ELSE isPinnedInPreview END WHERE id = :noteId")
+    suspend fun setHiddenFromPreview(noteId: String, hidden: Boolean)
+
+    @Query("UPDATE notes SET previewManualOrder = :manualOrder WHERE id = :noteId")
+    suspend fun setPreviewManualOrder(noteId: String, manualOrder: Int)
+
+    @Query("UPDATE notes SET manualOrder = :manualOrder WHERE id = :noteId")
+    suspend fun setManualOrder(noteId: String, manualOrder: Int)
+
     @Query("SELECT * FROM note_folders ORDER BY manualOrder ASC, name COLLATE NOCASE ASC")
     suspend fun getAllFoldersSnapshot(): List<NoteFolderEntity>
 

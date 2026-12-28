@@ -1,10 +1,14 @@
 package com.example
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -64,6 +68,9 @@ import com.example.ui.editors.CalcEditorScreen
 import com.example.ui.editors.ImpressEditorScreen
 import com.example.ui.editors.PdfViewerScreen
 import com.example.ui.editors.WriterEditorScreen
+import com.example.ui.notes.NoteDrawingCanvasScreen
+import com.example.ui.notes.NoteEditorScreen
+import com.example.ui.notes.NoteReminderDialog
 import com.example.ui.notes.NotesScreen
 import com.example.ui.pdf.PdfOrganizerScreen
 import com.example.ui.pdf.PdfToolsScreen
@@ -103,10 +110,29 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        val openNoteIdExtra = intent?.getStringExtra(com.example.notes.NoteReminderReceiver.EXTRA_OPEN_NOTE_ID)
+        if (!openNoteIdExtra.isNullOrBlank()) {
+            viewModel.openNoteById(openNoteIdExtra)
+            return
+        }
+        val widgetAction = intent?.getStringExtra(com.example.notes.widgets.NexoNotesWidgetContract.EXTRA_WIDGET_ACTION)
+        if (!widgetAction.isNullOrBlank()) {
+            val widgetNoteId = intent.getStringExtra(com.example.notes.widgets.NexoNotesWidgetContract.EXTRA_WIDGET_NOTE_ID)
+            viewModel.handleNoteWidgetAction(widgetAction, widgetNoteId)
+            return
+        }
         when (intent?.action) {
             Intent.ACTION_VIEW -> {
                 val uri: Uri = intent.data ?: return
-                viewModel.importExternalUri(uri)
+                val name = resolveSafDisplayName(this, uri)
+                when {
+                    name?.endsWith(".nxn", ignoreCase = true) == true ->
+                        viewModel.importAndOpenNxnUri(uri, name)
+                    name?.endsWith(".nxbackup", ignoreCase = true) == true ->
+                        viewModel.importNotesBackupFromUri(uri)
+                    else ->
+                        viewModel.importExternalUri(uri)
+                }
             }
 
             "com.example.SHORTCUT_SCANNER" -> viewModel.navigateToScanner()
@@ -149,6 +175,20 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
     var pendingPdfImportCallback by remember { mutableStateOf<((DocumentEntity) -> Unit)?>(null) }
     var pendingOpenExpectedModule by remember { mutableStateOf<OfficeModule?>(null) }
     var saveAsPickerEntity by remember { mutableStateOf<DocumentEntity?>(null) }
+    var pendingNoteLocationRequest by remember { mutableStateOf<Pair<com.example.model.notes.NoteModel, Boolean>?>(null) }
+    var activeDrawingTarget by remember { mutableStateOf<Pair<String, com.example.model.notes.NoteAttachment?>?>(null) }
+    var reminderDialogTarget by remember { mutableStateOf<com.example.model.notes.NoteModel?>(null) }
+    var pendingCameraPhotoFile by remember { mutableStateOf<File?>(null) }
+    var pendingCameraNoteId by remember { mutableStateOf<String?>(null) }
+    var sendNoteDialogTarget by remember { mutableStateOf<com.example.model.notes.NoteModel?>(null) }
+    val activeNote by viewModel.activeNote.collectAsStateWithLifecycle()
+    val noteCanUndo by viewModel.noteCanUndo.collectAsStateWithLifecycle()
+    val noteCanRedo by viewModel.noteCanRedo.collectAsStateWithLifecycle()
+    val playingAudioId by viewModel.noteAudioController.playingAttachmentId.collectAsStateWithLifecycle()
+    val audioPosMs by viewModel.noteAudioController.playbackPositionMs.collectAsStateWithLifecycle()
+    val audioDurMs by viewModel.noteAudioController.playbackDurationMs.collectAsStateWithLifecycle()
+    val isRecordingAudio by viewModel.noteAudioController.isRecording.collectAsStateWithLifecycle()
+    val pendingWidgetQuickAction by viewModel.pendingWidgetQuickAction.collectAsStateWithLifecycle()
     val lockActive = browserState.settings.appLockEnabled && browserState.settings.appLockPinHash.isNotBlank()
     var isSessionUnlocked by remember { mutableStateOf(false) }
 
@@ -159,14 +199,182 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
         }
     }
 
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val file = pendingCameraPhotoFile
+        pendingCameraPhotoFile = null
+        pendingCameraNoteId = null
+        if (success && file != null) {
+            viewModel.attachPhotoFileToActiveNote(file)
+        } else {
+            file?.delete()
+        }
+    }
+
+    val startCameraCaptureForNote: (String) -> Unit = { noteId ->
+        val (file, uri) = com.example.engine.notes.NoteMediaAndAudioEngine.createCameraPhotoTarget(context, noteId)
+        pendingCameraPhotoFile = file
+        pendingCameraNoteId = noteId
+        takePictureLauncher.launch(uri)
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val targetId = pendingCameraNoteId ?: activeNote?.id
+        pendingCameraNoteId = null
+        if (granted && targetId != null) {
+            startCameraCaptureForNote(targetId)
+        } else {
+            viewModel.postMessage("Se necesita permiso de cámara para hacer fotos en la nota")
+        }
+    }
+
+    val launchCameraPhotoForActiveNote: () -> Unit = {
+        val targetId = activeNote?.id
+        if (targetId != null) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                startCameraCaptureForNote(targetId)
+            } else {
+                pendingCameraNoteId = targetId
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        }
+    }
+
+    val pickNoteImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importImageUriToActiveNote(uri)
+        }
+    }
+
+    val pickNoteAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importAudioUriToActiveNote(uri)
+        }
+    }
+
+    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.toggleActiveNoteVoiceRecording()
+        } else {
+            viewModel.postMessage("Se necesita permiso de micrófono para grabar voz")
+        }
+    }
+
+    val launchVoiceRecordForActiveNote: () -> Unit = {
+        if (viewModel.noteAudioController.isRecording.value ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            viewModel.toggleActiveNoteVoiceRecording()
+        } else {
+            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val notificationAndLocationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ -> }
+
+    LaunchedEffect(activeScreen, pendingWidgetQuickAction, activeNote?.id) {
+        val action = pendingWidgetQuickAction
+        val currentNote = activeNote
+        if (activeScreen is ActiveScreen.NoteEditor && currentNote != null && action != null) {
+            viewModel.consumeWidgetQuickAction()
+            when (action) {
+                com.example.notes.widgets.NexoNotesWidgetContract.ACTION_NEW_DRAWING -> {
+                    activeDrawingTarget = currentNote.id to null
+                }
+                com.example.notes.widgets.NexoNotesWidgetContract.ACTION_NEW_PHOTO -> {
+                    launchCameraPhotoForActiveNote()
+                }
+                com.example.notes.widgets.NexoNotesWidgetContract.ACTION_NEW_AUDIO -> {
+                    launchVoiceRecordForActiveNote()
+                }
+            }
+        }
+    }
+
+    val noteLocationSafLauncher = rememberLauncherForActivityResult(
+        contract = DynamicMimeCreateDocumentContract()
+    ) { uri ->
+        val req = pendingNoteLocationRequest
+        pendingNoteLocationRequest = null
+        if (req != null) {
+            if (uri != null) {
+                val displayName = resolveSafDisplayName(context, uri)
+                viewModel.relocateNoteToSafUri(
+                    noteId = req.first.id,
+                    newUri = uri,
+                    resolvedDisplayName = displayName,
+                    exitEditorAfterSave = req.second
+                )
+            } else {
+                viewModel.onNoteSafPickerCancelled(req.first.id, exitEditorAfterCancel = req.second)
+            }
+        }
+    }
+
+    val launchNoteSafPicker: (com.example.model.notes.NoteModel, Boolean) -> Unit = { noteTarget, exitAfter ->
+        val safeName = noteTarget.effectiveTitle()
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .ifBlank { "Nota" }
+            .take(40)
+        pendingNoteLocationRequest = noteTarget to exitAfter
+        noteLocationSafLauncher.launch(com.example.engine.notes.NoteNxnCodec.MIME_NXN to "$safeName.nxn")
+    }
+
     val openDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         val expectedMod = pendingOpenExpectedModule
         pendingOpenExpectedModule = null
         if (uri != null) {
-            viewModel.importExternalUri(uri, expectedMod)
+            val displayName = resolveSafDisplayName(context, uri)
+            when {
+                displayName?.endsWith(".nxn", ignoreCase = true) == true ->
+                    viewModel.importAndOpenNxnUri(uri, displayName)
+                displayName?.endsWith(".nxbackup", ignoreCase = true) == true ->
+                    viewModel.importNotesBackupFromUri(uri)
+                else ->
+                    viewModel.importExternalUri(uri, expectedMod)
+            }
         }
+    }
+
+    val exportNotesBackupLauncher = rememberLauncherForActivityResult(
+        contract = DynamicMimeCreateDocumentContract()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportAllNotesBackupToUri(uri)
+        }
+    }
+
+    val importNotesBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importNotesBackupFromUri(uri)
+        }
+    }
+
+    val launchExportNotesBackup: () -> Unit = {
+        val dateSuffix = java.text.SimpleDateFormat("yyMMdd_HHmm", java.util.Locale.forLanguageTag("es-ES"))
+            .format(java.util.Date())
+        exportNotesBackupLauncher.launch(
+            com.example.engine.notes.NotesBackupEngine.MIME_NXBACKUP to "NexoNotas_Copia_$dateSuffix.nxbackup"
+        )
+    }
+
+    val launchImportNotesBackup: () -> Unit = {
+        importNotesBackupLauncher.launch(arrayOf("*/*"))
     }
 
     val createDocumentLauncher = rememberLauncherForActivityResult(
@@ -260,7 +468,37 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onDeleteFolder = viewModel::deleteCustomFolder,
                     onMoveToFolder = viewModel::moveDocumentToFolder,
                     onRestoreFromTrash = viewModel::restoreFromTrash,
-                    onEmptyTrash = viewModel::emptyTrash
+                    onEmptyTrash = viewModel::emptyTrash,
+                    onToggleDocumentPinInPreview = viewModel::toggleDocumentPinInPreview,
+                    onToggleNotePinInPreview = viewModel::toggleNotePinInPreview,
+                    onRemoveNoteFromPreview = viewModel::removeNoteFromPreview,
+                    onOpenNoteFromPreview = { note ->
+                        viewModel.openNoteEditor(
+                            existingNote = note,
+                            initialType = note.type,
+                            searchQueryHighlight = "",
+                            returnToBrowser = true
+                        )
+                    },
+                    onMoveNoteToFolderFromPreview = { note, folderId ->
+                        viewModel.moveNoteToFolder(note.id, folderId)
+                    },
+                    onRelocateNoteFromPreview = { note ->
+                        launchNoteSafPicker(note, false)
+                    },
+                    onArchiveNoteFromPreview = { note ->
+                        viewModel.toggleNoteArchive(note.id)
+                    },
+                    onTrashNoteFromPreview = { note ->
+                        viewModel.trashNote(note.id)
+                    },
+                    onReorderPreviewPinned = viewModel::reorderPreviewPinnedItems,
+                    noteFolders = notesState.allFolders,
+                    isDarkTheme = when (browserState.settings.themeMode) {
+                        AppThemeMode.DARK -> true
+                        AppThemeMode.LIGHT -> false
+                        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+                    }
                 )
             }
 
@@ -292,8 +530,102 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onDeleteFolder = viewModel::deleteNoteFolder,
                     onCreateLabel = viewModel::createNoteLabel,
                     onRenameLabel = viewModel::renameNoteLabel,
-                    onDeleteLabel = viewModel::deleteNoteLabel
+                    onDeleteLabel = viewModel::deleteNoteLabel,
+                    onReorderNotes = viewModel::reorderNotesInSection,
+                    onSetPinnedBatch = viewModel::setNotesPinnedBatch,
+                    onSetArchivedBatch = viewModel::setNotesArchivedBatch,
+                    onMoveNotesToFolderBatch = viewModel::moveNotesToFolderBatch,
+                    onTrashNotesBatch = viewModel::moveNotesToTrashBatch,
+                    onApplyAppearanceBatch = viewModel::applyNoteColorAndBackgroundBatch,
+                    onApplyLabelsBatch = viewModel::applyNoteLabelsBatch,
+                    onDuplicateNotesBatch = viewModel::duplicateNotesBatch,
+                    onRelocateSingleNote = { note ->
+                        launchNoteSafPicker(note, false)
+                    },
+                    onSendSingleNote = { note ->
+                        sendNoteDialogTarget = note
+                    },
+                    onEditNoteReminder = { note ->
+                        reminderDialogTarget = note
+                    },
+                    onOpenFullEditor = { note, type ->
+                        viewModel.openNoteEditor(
+                            existingNote = note,
+                            initialType = type,
+                            searchQueryHighlight = if (note != null) notesState.searchQuery else "",
+                            returnToBrowser = false
+                        )
+                    },
+                    onExportNotesBackup = launchExportNotesBackup,
+                    onImportNotesBackup = launchImportNotesBackup
                 )
+            }
+
+            is ActiveScreen.NoteEditor -> {
+                val isDark = when (browserState.settings.themeMode) {
+                    AppThemeMode.DARK -> true
+                    AppThemeMode.LIGHT -> false
+                    AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+                }
+                val editingNote = activeNote
+                if (editingNote != null) {
+                    NoteEditorScreen(
+                        note = editingNote,
+                        folders = notesState.allFolders,
+                        labels = notesState.allLabels,
+                        canUndo = noteCanUndo,
+                        canRedo = noteCanRedo,
+                        isDarkTheme = isDark,
+                        initialSearchQuery = screen.searchQueryHighlight,
+                        playingAudioAttachmentId = playingAudioId,
+                        audioPlaybackPositionMs = audioPosMs,
+                        audioPlaybackDurationMs = audioDurMs,
+                        isRecordingAudio = isRecordingAudio,
+                        onUpdateNote = viewModel::updateActiveNote,
+                        onUndo = viewModel::undoNoteEdit,
+                        onRedo = viewModel::redoNoteEdit,
+                        onFlushAutoSave = viewModel::flushActiveNoteAutoSave,
+                        onRequestExit = {
+                            viewModel.requestExitNoteEditor { noteNeedingPath ->
+                                launchNoteSafPicker(noteNeedingPath, true)
+                            }
+                        },
+                        onRelocateFile = {
+                            launchNoteSafPicker(editingNote, false)
+                        },
+                        onDuplicate = {
+                            viewModel.duplicateSingleNoteAndNotify(editingNote)
+                        },
+                        onSend = {
+                            sendNoteDialogTarget = editingNote
+                        },
+                        onMoveToTrash = {
+                            viewModel.moveActiveOrSelectedNoteToTrash(editingNote.id)
+                        },
+                        onCreateFolder = viewModel::createNoteFolder,
+                        onCreateLabel = viewModel::createNoteLabel,
+                        onOpenReminderDialog = {
+                            reminderDialogTarget = editingNote
+                        },
+                        onTakePhoto = launchCameraPhotoForActiveNote,
+                        onPickImage = {
+                            pickNoteImageLauncher.launch(arrayOf("image/*"))
+                        },
+                        onOpenDrawing = { existingAtt ->
+                            activeDrawingTarget = editingNote.id to existingAtt
+                        },
+                        onToggleRecordAudio = launchVoiceRecordForActiveNote,
+                        onPickAudioFile = {
+                            pickNoteAudioLauncher.launch(arrayOf("audio/*"))
+                        },
+                        onTogglePlayAudio = viewModel.noteAudioController::togglePlay,
+                        onSeekAudio = viewModel.noteAudioController::seekTo
+                    )
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                }
             }
 
             ActiveScreen.Templates -> {
@@ -318,7 +650,9 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onConfigureAppLock = { enabled, newPin, useBio ->
                         if (enabled) isSessionUnlocked = true
                         viewModel.configureAppLock(enabled, newPin, useBio)
-                    }
+                    },
+                    onExportNotesBackup = launchExportNotesBackup,
+                    onImportNotesBackup = launchImportNotesBackup
                 )
             }
 
@@ -838,6 +1172,70 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
             )
         }
 
+        activeDrawingTarget?.let { (noteId, existingAtt) ->
+            NoteDrawingCanvasScreen(
+                existingFilePath = existingAtt?.localPath,
+                onBack = { activeDrawingTarget = null },
+                onSaveBitmap = { bitmap ->
+                    if (activeNote?.id == noteId) {
+                        viewModel.saveDrawingBitmapToActiveNote(bitmap, existingAtt?.id)
+                    }
+                    activeDrawingTarget = null
+                }
+            )
+        }
+
+        reminderDialogTarget?.let { targetNote ->
+            NoteReminderDialog(
+                initialReminder = targetNote.reminder,
+                onDismiss = { reminderDialogTarget = null },
+                onRequestLocationPermission = {
+                    val perms = arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                    notificationAndLocationPermissionLauncher.launch(perms)
+                },
+                onRequestPermissionsAndSave = { reminder ->
+                    val needed = buildList {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            add(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        if (reminder.latitude != null &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            add(Manifest.permission.ACCESS_FINE_LOCATION)
+                            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                        }
+                    }
+                    if (needed.isNotEmpty()) {
+                        notificationAndLocationPermissionLauncher.launch(needed.toTypedArray())
+                    }
+                    viewModel.saveReminderForNote(targetNote.id, reminder)
+                    reminderDialogTarget = null
+                },
+                onRemoveReminder = {
+                    viewModel.removeReminderForNote(targetNote.id)
+                    reminderDialogTarget = null
+                }
+            )
+        }
+
+        sendNoteDialogTarget?.let { targetNote ->
+            com.example.engine.notes.SendNoteFormatDialog(
+                note = targetNote,
+                onDismiss = { sendNoteDialogTarget = null },
+                onConfirmSend = { chosenFormat ->
+                    sendNoteDialogTarget = null
+                    viewModel.buildNoteShareChooser(targetNote, chosenFormat) { chooser ->
+                        context.startActivity(chooser)
+                    }
+                }
+            )
+        }
+
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
@@ -923,6 +1321,27 @@ private fun SaveAsFormatPickerDialog(
             }
         }
     )
+}
+
+private fun resolveSafDisplayName(context: Context, uri: Uri): String? {
+    runCatching {
+        context.contentResolver.query(
+            uri,
+            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    val v = cursor.getString(idx)
+                    if (!v.isNullOrBlank()) return v
+                }
+            }
+        }
+    }
+    return uri.lastPathSegment
 }
 
 private class DynamicMimeCreateDocumentContract : ActivityResultContract<Pair<String, String>, Uri?>() {
