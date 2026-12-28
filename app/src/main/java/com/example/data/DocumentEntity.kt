@@ -117,65 +117,6 @@ abstract class NexoDeskDatabase : RoomDatabase() {
             }
         }
 
-        private fun rebuildDocumentsAndDropNotesTables(db: SupportSQLiteDatabase) {
-            db.execSQL(
-                """
-                CREATE TABLE IF NOT EXISTS documents_v4 (
-                    id TEXT NOT NULL PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    fileName TEXT NOT NULL,
-                    filePath TEXT NOT NULL,
-                    formatExtension TEXT NOT NULL,
-                    moduleName TEXT NOT NULL,
-                    sizeBytes INTEGER NOT NULL,
-                    lastModified INTEGER NOT NULL,
-                    isFavorite INTEGER NOT NULL,
-                    previewSnippet TEXT NOT NULL,
-                    folderName TEXT NOT NULL,
-                    isTrashed INTEGER NOT NULL,
-                    trashedAt INTEGER,
-                    lastOpenedAt INTEGER NOT NULL,
-                    hiddenFromPreview INTEGER NOT NULL
-                )
-                """.trimIndent()
-            )
-            db.execSQL(
-                """
-                INSERT INTO documents_v4 (
-                    id, title, fileName, filePath, formatExtension, moduleName,
-                    sizeBytes, lastModified, isFavorite, previewSnippet,
-                    folderName, isTrashed, trashedAt, lastOpenedAt, hiddenFromPreview
-                )
-                SELECT
-                    id, title, fileName, filePath, formatExtension, moduleName,
-                    sizeBytes, lastModified, isFavorite, previewSnippet,
-                    folderName, isTrashed, trashedAt, lastOpenedAt, hiddenFromPreview
-                FROM documents
-                """.trimIndent()
-            )
-            db.execSQL("DROP TABLE documents")
-            db.execSQL("ALTER TABLE documents_v4 RENAME TO documents")
-            db.execSQL("DROP TABLE IF EXISTS notes")
-            db.execSQL("DROP TABLE IF EXISTS note_folders")
-            db.execSQL("DROP TABLE IF EXISTS note_labels")
-        }
-
-        private val MIGRATION_5_4 = object : Migration(5, 4) {
-            override fun migrate(db: SupportSQLiteDatabase) = rebuildDocumentsAndDropNotesTables(db)
-        }
-
-        private val MIGRATION_6_4 = object : Migration(6, 4) {
-            override fun migrate(db: SupportSQLiteDatabase) = rebuildDocumentsAndDropNotesTables(db)
-        }
-
-        internal val ALL_MIGRATIONS = arrayOf(
-            MIGRATION_1_2,
-            MIGRATION_2_3,
-            MIGRATION_3_4,
-            MIGRATION_5_4,
-            MIGRATION_6_4
-        )
-
         fun getInstance(context: Context): NexoDeskDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -183,7 +124,7 @@ abstract class NexoDeskDatabase : RoomDatabase() {
                     NexoDeskDatabase::class.java,
                     "nexodesk_documents.db"
                 )
-                    .addMigrations(*ALL_MIGRATIONS)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }
