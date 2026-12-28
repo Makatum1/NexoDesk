@@ -388,9 +388,16 @@ object NotesFilterRules {
                 NoteSection.ARCHIVED -> !note.isTrashed && note.isArchived
                 NoteSection.TRASH -> note.isTrashed
             }
-            val matchesFolder = selectedFolderId == null || note.folderId == selectedFolderId
+            val matchesFolder = when {
+                section != NoteSection.ACTIVE -> true
+                selectedFolderId != null -> note.folderId == selectedFolderId
+                onlyUnlocated -> note.folderId == null
+                selectedLabelId != null -> true
+                foldedQuery.isNotEmpty() -> true
+                else -> note.folderId == null
+            }
             val matchesLabel = selectedLabelId == null || selectedLabelId in note.labelIds
-            val matchesUnlocated = !onlyUnlocated || note.isUnlocated
+            val matchesUnlocated = !onlyUnlocated || (note.isUnlocated && note.folderId == null)
 
             val fName = note.folderId?.let { folderNames[it] }.orEmpty()
             val lNames = note.labelIds.mapNotNull { labelNames[it] }

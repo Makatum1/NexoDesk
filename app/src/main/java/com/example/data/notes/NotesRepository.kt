@@ -356,23 +356,41 @@ class NotesRepository(
         entity.toModel()
     }
 
-    suspend fun renameFolder(folderId: String, rawNewName: String) = withContext(Dispatchers.IO) {
+    suspend fun renameFolder(folderId: String, rawNewName: String): Result<Unit> = withContext(Dispatchers.IO) {
         val clean = rawNewName.trim()
-        if (clean.isEmpty()) return@withContext
+        if (clean.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("El nombre de la carpeta no puede estar vacío."))
+        }
+        if (clean.contains(Regex("[\\\\/:*?\"<>|]"))) {
+            return@withContext Result.failure(IllegalArgumentException("El nombre contiene caracteres no válidos."))
+        }
         val duplicate = dao.getAllFoldersSnapshot()
             .any { it.id != folderId && it.name.equals(clean, ignoreCase = true) }
-        if (!duplicate) {
-            dao.renameFolder(folderId, clean, System.currentTimeMillis())
+        if (duplicate) {
+            return@withContext Result.failure(IllegalArgumentException("Ya existe una carpeta llamada «$clean»."))
         }
+        dao.renameFolder(folderId, clean, System.currentTimeMillis())
+        Result.success(Unit)
     }
 
     /**
-     * Borrar una carpeta NUNCA borra sus notas: solo las desvincula (pasan a Sin carpeta).
+     * Borra una carpeta. Si [moveNotesToRoot] es true (por defecto), las notas pasan a raíz (folderId = null);
+     * si es false, se eliminan también las notas que contenía.
      */
-    suspend fun deleteFolder(folderId: String) = withContext(Dispatchers.IO) {
+    suspend fun deleteFolder(folderId: String, moveNotesToRoot: Boolean = true) = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        dao.detachFolderFromNotes(folderId, now)
+        if (moveNotesToRoot) {
+            dao.detachFolderFromNotes(folderId, now)
+        } else {
+            val notesInFolder = dao.getAllNotesSnapshot().filter { it.folderId == folderId }
+            notesInFolder.forEach { entity ->
+                runCatching { NoteReminderScheduler.cancelNoteReminder(context, entity.id) }
+                cleanupOwnedFilesForNote(entity.toModel())
+                dao.deleteNoteById(entity.id)
+            }
+        }
         dao.deleteFolderById(folderId)
+        runCatching { NexoNotesWidgetContract.notifyAllWidgetsChanged(context) }
     }
 
     suspend fun createLabel(rawName: String): NoteLabel = withContext(Dispatchers.IO) {

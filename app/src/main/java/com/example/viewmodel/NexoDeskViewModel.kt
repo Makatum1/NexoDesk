@@ -358,6 +358,8 @@ data class NotesUiState(
     val visibleNotes: List<NoteModel> = emptyList(),
     val allFolders: List<NoteFolder> = emptyList(),
     val allLabels: List<NoteLabel> = emptyList(),
+    val folderNoteCounts: Map<String, Int> = emptyMap(),
+    val contextMenuFolder: NoteFolder? = null,
     val section: NoteSection = NoteSection.ACTIVE,
     val selectedFolderId: String? = null,
     val selectedLabelId: String? = null,
@@ -554,6 +556,8 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         val sortOrder: NoteSortOrder
     )
 
+    private val _contextMenuFolderId = MutableStateFlow<String?>(null)
+
     private val notesFilterSnapshotFlow = combine(
         combine(_noteSection, _noteFolderId, _noteLabelId) { s, f, l -> Triple(s, f, l) },
         combine(_noteOnlyUnlocated, _noteSearchQuery, _noteSortOrder) { u, q, o -> Triple(u, q, o) }
@@ -592,8 +596,9 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
     val notesUiState: StateFlow<NotesUiState> = combine(
         notesDbSnapshotFlow,
         notesFilterSnapshotFlow,
-        settingsFlow
-    ) { (allNotes, allFolders, allLabels), filters, settings ->
+        settingsFlow,
+        _contextMenuFolderId
+    ) { (allNotes, allFolders, allLabels), filters, settings, ctxFolderId ->
         val validFolderId = filters.folderId?.takeIf { fid -> allFolders.any { it.id == fid } }
         val validLabelId = filters.labelId?.takeIf { lid -> allLabels.any { it.id == lid } }
 
@@ -609,10 +614,17 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
             sortOrder = filters.sortOrder
         )
 
+        val folderCounts = allNotes
+            .filter { !it.isTrashed && !it.isArchived && it.folderId != null }
+            .groupingBy { it.folderId!! }
+            .eachCount()
+
         NotesUiState(
             visibleNotes = visible,
             allFolders = allFolders,
             allLabels = allLabels,
+            folderNoteCounts = folderCounts,
+            contextMenuFolder = ctxFolderId?.let { cid -> allFolders.firstOrNull { it.id == cid } },
             section = filters.section,
             selectedFolderId = validFolderId,
             selectedLabelId = validLabelId,
@@ -622,7 +634,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
             viewMode = settings.noteViewMode,
             archivedCount = allNotes.count { !it.isTrashed && it.isArchived },
             trashedCount = allNotes.count { it.isTrashed },
-            unlocatedCount = allNotes.count { !it.isTrashed && !it.isArchived && it.isUnlocated }
+            unlocatedCount = allNotes.count { !it.isTrashed && !it.isArchived && it.isUnlocated && it.folderId == null }
         )
     }.stateIn(
         scope = viewModelScope,
@@ -1941,15 +1953,32 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
     fun renameNoteFolder(folderId: String, newName: String) {
         viewModelScope.launch {
             notesRepository.renameFolder(folderId, newName)
+                .onSuccess { _snackbarMessage.value = "Carpeta renombrada" }
+                .onFailure { err ->
+                    _snackbarMessage.value = err.localizedMessage ?: "No se pudo renombrar la carpeta"
+                }
         }
     }
 
-    fun deleteNoteFolder(folderId: String) {
+    fun deleteNoteFolder(folderId: String, moveNotesToRoot: Boolean = true) {
         viewModelScope.launch {
             if (_noteFolderId.value == folderId) _noteFolderId.value = null
-            notesRepository.deleteFolder(folderId)
-            _snackbarMessage.value = "Carpeta borrada (sus notas se conservan en Notas)"
+            if (_contextMenuFolderId.value == folderId) _contextMenuFolderId.value = null
+            notesRepository.deleteFolder(folderId, moveNotesToRoot)
+            _snackbarMessage.value = if (moveNotesToRoot) {
+                "Carpeta eliminada (sus notas pasaron a raíz)"
+            } else {
+                "Carpeta y sus notas eliminadas"
+            }
         }
+    }
+
+    fun openNoteFolderContextMenu(folderId: String) {
+        _contextMenuFolderId.value = folderId
+    }
+
+    fun dismissNoteFolderContextMenu() {
+        _contextMenuFolderId.value = null
     }
 
     fun createNoteLabel(name: String) {

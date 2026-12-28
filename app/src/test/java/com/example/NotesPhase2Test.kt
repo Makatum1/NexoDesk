@@ -269,7 +269,7 @@ class NotesPhase2Test {
                     onEmptyTrash = {},
                     onCreateFolder = {},
                     onRenameFolder = { _, _ -> },
-                    onDeleteFolder = {},
+                    onDeleteFolder = { _, _ -> },
                     onCreateLabel = {},
                     onRenameLabel = { _, _ -> },
                     onDeleteLabel = {}

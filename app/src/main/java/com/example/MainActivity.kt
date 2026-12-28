@@ -528,6 +528,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onCreateFolder = viewModel::createNoteFolder,
                     onRenameFolder = viewModel::renameNoteFolder,
                     onDeleteFolder = viewModel::deleteNoteFolder,
+                    onOpenFolderContextMenu = viewModel::openNoteFolderContextMenu,
+                    onDismissFolderContextMenu = viewModel::dismissNoteFolderContextMenu,
                     onCreateLabel = viewModel::createNoteLabel,
                     onRenameLabel = viewModel::renameNoteLabel,
                     onDeleteLabel = viewModel::deleteNoteLabel,

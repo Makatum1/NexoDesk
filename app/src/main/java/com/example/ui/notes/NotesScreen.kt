@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -79,6 +80,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -86,6 +88,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -108,6 +111,7 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -153,10 +157,12 @@ fun NotesScreen(
     onEmptyTrash: () -> Unit,
     onCreateFolder: (String) -> Unit,
     onRenameFolder: (String, String) -> Unit,
-    onDeleteFolder: (String) -> Unit,
+    onDeleteFolder: (String, Boolean) -> Unit,
     onCreateLabel: (String) -> Unit,
     onRenameLabel: (String, String) -> Unit,
     onDeleteLabel: (String) -> Unit,
+    onOpenFolderContextMenu: (String) -> Unit = {},
+    onDismissFolderContextMenu: () -> Unit = {},
     onReorderNotes: (List<String>) -> Unit = {},
     onSetPinnedBatch: (Set<String>, Boolean) -> Unit = { _, _ -> },
     onSetArchivedBatch: (Set<String>, Boolean) -> Unit = { _, _ -> },
@@ -174,7 +180,10 @@ fun NotesScreen(
 ) {
     var selectedIds by remember(uiState.section) { mutableStateOf<Set<String>>(emptySet()) }
     BackHandler(enabled = selectedIds.isNotEmpty()) { selectedIds = emptySet() }
-    BackHandler(enabled = selectedIds.isEmpty(), onBack = onBack)
+    BackHandler(enabled = selectedIds.isEmpty() && uiState.selectedFolderId != null) {
+        onFolderFilterChange(null)
+    }
+    BackHandler(enabled = selectedIds.isEmpty() && uiState.selectedFolderId == null, onBack = onBack)
 
     val haptic = LocalHapticFeedback.current
 
@@ -187,8 +196,21 @@ fun NotesScreen(
     var showMoveToFolderDialog by remember { mutableStateOf(false) }
     var showLabelsAssignDialog by remember { mutableStateOf(false) }
     var showBackupMenu by remember { mutableStateOf(false) }
+    var localContextFolder by remember { mutableStateOf<NoteFolder?>(null) }
+    var folderRenameTarget by remember { mutableStateOf<NoteFolder?>(null) }
+    var folderDeleteTarget by remember { mutableStateOf<NoteFolder?>(null) }
     var editorTarget by remember { mutableStateOf<NoteModel?>(null) }
     var isCreatingNew by remember { mutableStateOf(false) }
+
+    val activeContextFolder = uiState.contextMenuFolder ?: localContextFolder
+    val openFolderSheet: (NoteFolder) -> Unit = { folder ->
+        localContextFolder = folder
+        onOpenFolderContextMenu(folder.id)
+    }
+    val closeFolderSheet: () -> Unit = {
+        localContextFolder = null
+        onDismissFolderContextMenu()
+    }
 
     // Estado de arrastrar y soltar (ordenar o mover a carpeta)
     var localNotesOrder by remember(uiState.visibleNotes) { mutableStateOf(uiState.visibleNotes) }
@@ -216,7 +238,15 @@ fun NotesScreen(
         selectedFolder != null -> selectedFolder.name
         selectedLabel != null -> selectedLabel.name
         uiState.onlyUnlocated -> "Sin ubicar"
-        else -> uiState.section.spanishLabel
+        uiState.section != NoteSection.ACTIVE -> uiState.section.spanishLabel
+        else -> "Notas Nexo"
+    }
+    val topSubtitle = when {
+        selectedFolder != null -> "Notas Nexo / ${selectedFolder.name}"
+        selectedLabel != null -> "Notas Nexo / ${selectedLabel.name}"
+        uiState.onlyUnlocated -> "Notas Nexo / Sin ubicar"
+        uiState.section != NoteSection.ACTIVE -> "Notas Nexo / ${uiState.section.spanishLabel}"
+        else -> null
     }
 
     Scaffold(
@@ -390,7 +420,13 @@ fun NotesScreen(
                     ),
                     navigationIcon = {
                         IconButton(
-                            onClick = onBack,
+                            onClick = {
+                                if (uiState.selectedFolderId != null) {
+                                    onFolderFilterChange(null)
+                                } else {
+                                    onBack()
+                                }
+                            },
                             modifier = Modifier.testTag("notes_back_button")
                         ) {
                             Icon(
@@ -402,27 +438,32 @@ fun NotesScreen(
                     title = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(
                                 painter = painterResource(id = R.drawable.ic_nexo_note),
                                 contentDescription = null,
                                 tint = NexoOrange,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(20.dp)
                             )
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = topTitle,
-                                    style = MaterialTheme.typography.titleLarge,
+                                    style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    text = "Notas Nexo",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                if (topSubtitle != null) {
+                                    Text(
+                                        text = topSubtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     },
@@ -452,24 +493,6 @@ fun NotesScreen(
                                 contentDescription = "Cambiar vista cuadrícula o lista"
                             )
                         }
-                        IconButton(
-                            onClick = { showFoldersDialog = true },
-                            modifier = Modifier.testTag("notes_manage_folders_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.CreateNewFolder,
-                                contentDescription = "Carpetas de notas"
-                            )
-                        }
-                        IconButton(
-                            onClick = { showLabelsDialog = true },
-                            modifier = Modifier.testTag("notes_manage_labels_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Label,
-                                contentDescription = "Etiquetas de notas"
-                            )
-                        }
                         Box {
                             IconButton(
                                 onClick = { showBackupMenu = true },
@@ -481,6 +504,25 @@ fun NotesScreen(
                                 expanded = showBackupMenu,
                                 onDismissRequest = { showBackupMenu = false }
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Carpetas de notas") },
+                                    leadingIcon = { Icon(Icons.Filled.CreateNewFolder, null) },
+                                    modifier = Modifier.testTag("notes_manage_folders_button"),
+                                    onClick = {
+                                        showBackupMenu = false
+                                        showFoldersDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Etiquetas de notas") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Label, null) },
+                                    modifier = Modifier.testTag("notes_manage_labels_button"),
+                                    onClick = {
+                                        showBackupMenu = false
+                                        showLabelsDialog = true
+                                    }
+                                )
+                                HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("Exportar copia de seguridad (.nxbackup)") },
                                     leadingIcon = { Icon(Icons.Filled.ContentCopy, null) },
@@ -627,30 +669,60 @@ fun NotesScreen(
                 )
             }
 
-            // Carpetas y etiquetas (solo de Notas)
-            if (uiState.allFolders.isNotEmpty() || uiState.allLabels.isNotEmpty()) {
-                AnimatedVisibility(visible = draggingNoteId != null && dragMoved) {
-                    Surface(
-                        color = NexoOrange.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = if (hoveredFolderId != null) {
-                                val fname = uiState.allFolders.firstOrNull { it.id == hoveredFolderId }?.name.orEmpty()
-                                "Suelta aquí para mover a «$fname»"
-                            } else {
-                                "Arrastra sobre una carpeta para mover o entre notas para ordenar"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = NexoOrange,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
+            // Breadcrumb navegable dentro de carpeta
+            if (selectedFolder != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp)
+                        .testTag("notes_folder_breadcrumb")
+                ) {
+                    Text(
+                        text = "Notas Nexo",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = NexoOrange,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable { onFolderFilterChange(null) }
+                    )
+                    Text("/", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = selectedFolder.name,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+            }
+
+            // Aviso al arrastrar sobre carpetas
+            AnimatedVisibility(visible = draggingNoteId != null && dragMoved && uiState.allFolders.isNotEmpty()) {
+                Surface(
+                    color = NexoOrange.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (hoveredFolderId != null) {
+                            val fname = uiState.allFolders.firstOrNull { it.id == hoveredFolderId }?.name.orEmpty()
+                            "Suelta aquí para mover a «$fname»"
+                        } else {
+                            "Arrastra sobre una carpeta para mover o entre notas para ordenar"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = NexoOrange,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            // Etiquetas (solo filtros de etiqueta; las carpetas se muestran estilo Windows en el cuerpo)
+            if (uiState.allLabels.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -658,35 +730,6 @@ fun NotesScreen(
                         .padding(horizontal = 16.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    uiState.allFolders.forEach { folder ->
-                        val isSelected = uiState.selectedFolderId == folder.id
-                        val isDropHover = hoveredFolderId == folder.id
-                        FilterChip(
-                            selected = isSelected || isDropHover,
-                            onClick = {
-                                onFolderFilterChange(if (isSelected) null else folder.id)
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Filled.Folder,
-                                    contentDescription = null,
-                                    tint = if (isDropHover) NexoOrange else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = { Text(folder.name) },
-                            border = if (isDropHover) {
-                                BorderStroke(2.dp, NexoOrange)
-                            } else {
-                                FilterChipDefaults.filterChipBorder(enabled = true, selected = isSelected)
-                            },
-                            modifier = Modifier
-                                .onGloballyPositioned { coords ->
-                                    folderChipBounds[folder.id] = coords.boundsInRoot()
-                                }
-                                .testTag("notes_folder_chip_${folder.id}")
-                        )
-                    }
                     uiState.allLabels.forEach { label ->
                         val isSelected = uiState.selectedLabelId == label.id
                         FilterChip(
@@ -705,6 +748,15 @@ fun NotesScreen(
                         )
                     }
                 }
+            }
+
+            if (uiState.searchQuery.isNotBlank() && uiState.selectedFolderId == null) {
+                Text(
+                    text = "Búsqueda en todas las notas (incluye notas dentro de carpetas)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                )
             }
 
             if (uiState.section == NoteSection.TRASH) {
@@ -738,7 +790,24 @@ fun NotesScreen(
                 }
             }
 
-            if (uiState.visibleNotes.isEmpty()) {
+            val isRootActiveView = uiState.section == NoteSection.ACTIVE &&
+                uiState.selectedFolderId == null &&
+                uiState.selectedLabelId == null &&
+                !uiState.onlyUnlocated &&
+                uiState.searchQuery.isBlank()
+            val pinnedRootNotes = remember(localNotesOrder, isRootActiveView) {
+                if (isRootActiveView) localNotesOrder.filter { it.folderId == null && it.isPinned } else emptyList()
+            }
+            val unpinnedRootNotes = remember(localNotesOrder, isRootActiveView) {
+                if (isRootActiveView) localNotesOrder.filter { it.folderId == null && !it.isPinned } else emptyList()
+            }
+            val showEmptyView = if (isRootActiveView) {
+                pinnedRootNotes.isEmpty() && uiState.allFolders.isEmpty() && unpinnedRootNotes.isEmpty()
+            } else {
+                uiState.visibleNotes.isEmpty()
+            }
+
+            if (showEmptyView) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -761,6 +830,7 @@ fun NotesScreen(
                                 uiState.section == NoteSection.TRASH -> "La papelera de notas está vacía"
                                 uiState.section == NoteSection.ARCHIVED -> "No hay notas archivadas"
                                 uiState.onlyUnlocated -> "No hay notas en «Sin ubicar»"
+                                uiState.selectedFolderId != null -> "Esta carpeta está vacía"
                                 else -> "Aún no tienes notas"
                             },
                             style = MaterialTheme.typography.titleMedium,
@@ -769,8 +839,12 @@ fun NotesScreen(
                         if (uiState.section == NoteSection.ACTIVE && uiState.searchQuery.isBlank() && !uiState.onlyUnlocated) {
                             Button(
                                 onClick = {
-                                    editorTarget = null
-                                    isCreatingNew = true
+                                    if (onOpenFullEditor != null) {
+                                        onOpenFullEditor(null, NoteType.TEXT)
+                                    } else {
+                                        editorTarget = null
+                                        isCreatingNew = true
+                                    }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = NexoOrange)
                             ) {
@@ -781,286 +855,246 @@ fun NotesScreen(
                         }
                     }
                 }
-            } else if (uiState.viewMode == NoteViewMode.GRID) {
-                val canDragReorder = uiState.section == NoteSection.ACTIVE &&
-                    uiState.sortOrder == NoteSortOrder.MANUAL &&
-                    uiState.searchQuery.isBlank()
-                LazyVerticalStaggeredGrid(
-                    columns = StaggeredGridCells.Fixed(2),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalItemSpacing = 10.dp,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("notes_grid_view")
-                ) {
-                    items(localNotesOrder, key = { it.id }) { note ->
-                        val isBeingDragged = draggingNoteId == note.id
-                        var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-                        val openOrToggle: () -> Unit = {
-                            if (selectionMode) {
-                                selectedIds = if (note.id in selectedIds) {
-                                    selectedIds - note.id
-                                } else {
-                                    selectedIds + note.id
-                                }
-                            } else if (!note.isTrashed) {
-                                if (onOpenFullEditor != null) {
-                                    onOpenFullEditor(note, note.type)
-                                } else {
-                                    editorTarget = note
-                                    isCreatingNew = false
-                                }
-                            }
-                        }
-                        val cardModifier = Modifier
-                            .zIndex(if (isBeingDragged) 10f else 0f)
-                            .graphicsLayer {
-                                if (isBeingDragged && dragMoved) {
-                                    translationX = dragDelta.x
-                                    translationY = dragDelta.y
-                                    scaleX = 1.03f
-                                    scaleY = 1.03f
-                                    alpha = 0.94f
-                                }
-                            }
-                            .onGloballyPositioned { coords ->
-                                cardCoords = coords
-                                noteCardBounds[note.id] = coords.boundsInRoot()
-                            }
-                            .keepCardGesture(
-                                key1 = note.id,
-                                key2 = Triple(localNotesOrder.size, canDragReorder, selectionMode),
-                                enableDragAndLongPress = !note.isTrashed,
-                                onTap = openOrToggle,
-                                onDragStart = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    draggingNoteId = note.id
-                                    dragDelta = Offset.Zero
-                                    dragMoved = false
-                                    didReorderDuringDrag = false
-                                    hoveredFolderId = null
-                                },
-                                onDragMove = { localPos, amount, movedSlop ->
-                                    dragDelta += amount
-                                    dragMoved = movedSlop
-                                    if (movedSlop) {
-                                        val c = cardCoords
-                                        val fingerRoot = if (c != null && c.isAttached) {
-                                            c.localToRoot(localPos)
-                                        } else {
-                                            Offset.Zero
-                                        }
-                                        val hitFolder = folderChipBounds.entries
-                                            .firstOrNull { (_, r) -> r.contains(fingerRoot) }
-                                            ?.key
-                                        hoveredFolderId = hitFolder
-                                        if (hitFolder == null && canDragReorder && !selectionMode) {
-                                            val hitNoteId = noteCardBounds.entries
-                                                .firstOrNull { (k, r) -> k != note.id && r.contains(fingerRoot) }
-                                                ?.key
-                                            if (hitNoteId != null) {
-                                                val fromIdx = localNotesOrder.indexOfFirst { it.id == note.id }
-                                                val toIdx = localNotesOrder.indexOfFirst { it.id == hitNoteId }
-                                                if (fromIdx >= 0 && toIdx >= 0 &&
-                                                    localNotesOrder[fromIdx].isPinned == localNotesOrder[toIdx].isPinned
-                                                ) {
-                                                    val updated = localNotesOrder.toMutableList()
-                                                    val itemMoved = updated.removeAt(fromIdx)
-                                                    updated.add(toIdx, itemMoved)
-                                                    localNotesOrder = updated
-                                                    didReorderDuringDrag = true
-                                                    dragDelta = Offset.Zero
-                                                }
-                                            }
-                                        }
-                                    }
-                                },
-                                onDragEnd = { moved ->
-                                    val dropFolder = hoveredFolderId
-                                    val reordered = didReorderDuringDrag
-                                    val committedOrder = localNotesOrder.map { it.id }
-                                    draggingNoteId = null
-                                    dragDelta = Offset.Zero
-                                    dragMoved = false
-                                    didReorderDuringDrag = false
-                                    hoveredFolderId = null
-                                    when {
-                                        !moved -> {
-                                            selectedIds = if (note.id in selectedIds) {
-                                                selectedIds - note.id
-                                            } else {
-                                                selectedIds + note.id
-                                            }
-                                        }
-                                        dropFolder != null -> {
-                                            localNotesOrder = uiState.visibleNotes
-                                            onMoveNotesToFolderBatch(setOf(note.id), dropFolder)
-                                        }
-                                        reordered -> onReorderNotes(committedOrder)
-                                    }
-                                },
-                                onDragCancel = {
-                                    draggingNoteId = null
-                                    dragDelta = Offset.Zero
-                                    dragMoved = false
-                                    didReorderDuringDrag = false
-                                    hoveredFolderId = null
-                                    localNotesOrder = uiState.visibleNotes
-                                }
-                            )
-
-                        NoteCardItem(
-                            note = note,
-                            folders = uiState.allFolders,
-                            labels = uiState.allLabels,
-                            isDarkTheme = isDarkTheme,
-                            isSelected = note.id in selectedIds,
-                            searchQuery = uiState.searchQuery,
-                            externalModifier = cardModifier,
-                            onRestore = { onRestoreNote(note.id) },
-                            onDeleteForever = { onDeleteNotePermanently(note.id) }
-                        )
-                    }
-                }
             } else {
                 val canDragReorder = uiState.section == NoteSection.ACTIVE &&
                     uiState.sortOrder == NoteSortOrder.MANUAL &&
                     uiState.searchQuery.isBlank()
-                LazyColumn(
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("notes_list_view")
-                ) {
-                    items(localNotesOrder, key = { it.id }) { note ->
-                        val isBeingDragged = draggingNoteId == note.id
-                        var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-                        val openOrToggle: () -> Unit = {
-                            if (selectionMode) {
-                                selectedIds = if (note.id in selectedIds) {
-                                    selectedIds - note.id
-                                } else {
-                                    selectedIds + note.id
-                                }
-                            } else if (!note.isTrashed) {
-                                if (onOpenFullEditor != null) {
-                                    onOpenFullEditor(note, note.type)
-                                } else {
-                                    editorTarget = note
-                                    isCreatingNew = false
-                                }
+
+                val buildDraggableCard: @Composable (NoteModel, Float) -> Unit = { note, dragScale ->
+                    val isBeingDragged = draggingNoteId == note.id
+                    var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                    val openOrToggle: () -> Unit = {
+                        if (selectionMode) {
+                            selectedIds = if (note.id in selectedIds) {
+                                selectedIds - note.id
+                            } else {
+                                selectedIds + note.id
+                            }
+                        } else if (!note.isTrashed) {
+                            if (onOpenFullEditor != null) {
+                                onOpenFullEditor(note, note.type)
+                            } else {
+                                editorTarget = note
+                                isCreatingNew = false
                             }
                         }
-                        val cardModifier = Modifier
-                            .zIndex(if (isBeingDragged) 10f else 0f)
-                            .graphicsLayer {
-                                if (isBeingDragged && dragMoved) {
-                                    translationX = dragDelta.x
-                                    translationY = dragDelta.y
-                                    scaleX = 1.02f
-                                    scaleY = 1.02f
-                                    alpha = 0.94f
-                                }
+                    }
+                    val cardModifier = Modifier
+                        .zIndex(if (isBeingDragged) 10f else 0f)
+                        .graphicsLayer {
+                            if (isBeingDragged && dragMoved) {
+                                translationX = dragDelta.x
+                                translationY = dragDelta.y
+                                scaleX = dragScale
+                                scaleY = dragScale
+                                alpha = 0.94f
                             }
-                            .onGloballyPositioned { coords ->
-                                cardCoords = coords
-                                noteCardBounds[note.id] = coords.boundsInRoot()
-                            }
-                            .keepCardGesture(
-                                key1 = note.id,
-                                key2 = Triple(localNotesOrder.size, canDragReorder, selectionMode),
-                                enableDragAndLongPress = !note.isTrashed,
-                                onTap = openOrToggle,
-                                onDragStart = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    draggingNoteId = note.id
-                                    dragDelta = Offset.Zero
-                                    dragMoved = false
-                                    didReorderDuringDrag = false
-                                    hoveredFolderId = null
-                                },
-                                onDragMove = { localPos, amount, movedSlop ->
-                                    dragDelta += amount
-                                    dragMoved = movedSlop
-                                    if (movedSlop) {
-                                        val c = cardCoords
-                                        val fingerRoot = if (c != null && c.isAttached) {
-                                            c.localToRoot(localPos)
-                                        } else {
-                                            Offset.Zero
-                                        }
-                                        val hitFolder = folderChipBounds.entries
-                                            .firstOrNull { (_, r) -> r.contains(fingerRoot) }
+                        }
+                        .onGloballyPositioned { coords ->
+                            cardCoords = coords
+                            noteCardBounds[note.id] = coords.boundsInRoot()
+                        }
+                        .keepCardGesture(
+                            key1 = note.id,
+                            key2 = Triple(localNotesOrder.size, canDragReorder, selectionMode),
+                            enableDragAndLongPress = !note.isTrashed,
+                            onTap = openOrToggle,
+                            onDragStart = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                draggingNoteId = note.id
+                                dragDelta = Offset.Zero
+                                dragMoved = false
+                                didReorderDuringDrag = false
+                                hoveredFolderId = null
+                            },
+                            onDragMove = { localPos, amount, movedSlop ->
+                                dragDelta += amount
+                                dragMoved = movedSlop
+                                if (movedSlop) {
+                                    val c = cardCoords
+                                    val fingerRoot = if (c != null && c.isAttached) {
+                                        c.localToRoot(localPos)
+                                    } else {
+                                        Offset.Zero
+                                    }
+                                    val hitFolder = folderChipBounds.entries
+                                        .firstOrNull { (_, r) -> r.contains(fingerRoot) }
+                                        ?.key
+                                    hoveredFolderId = hitFolder
+                                    if (hitFolder == null && canDragReorder && !selectionMode) {
+                                        val hitNoteId = noteCardBounds.entries
+                                            .firstOrNull { (k, r) -> k != note.id && r.contains(fingerRoot) }
                                             ?.key
-                                        hoveredFolderId = hitFolder
-                                        if (hitFolder == null && canDragReorder && !selectionMode) {
-                                            val hitNoteId = noteCardBounds.entries
-                                                .firstOrNull { (k, r) -> k != note.id && r.contains(fingerRoot) }
-                                                ?.key
-                                            if (hitNoteId != null) {
-                                                val fromIdx = localNotesOrder.indexOfFirst { it.id == note.id }
-                                                val toIdx = localNotesOrder.indexOfFirst { it.id == hitNoteId }
-                                                if (fromIdx >= 0 && toIdx >= 0 &&
-                                                    localNotesOrder[fromIdx].isPinned == localNotesOrder[toIdx].isPinned
-                                                ) {
-                                                    val updated = localNotesOrder.toMutableList()
-                                                    val itemMoved = updated.removeAt(fromIdx)
-                                                    updated.add(toIdx, itemMoved)
-                                                    localNotesOrder = updated
-                                                    didReorderDuringDrag = true
-                                                    dragDelta = Offset.Zero
-                                                }
+                                        if (hitNoteId != null) {
+                                            val fromIdx = localNotesOrder.indexOfFirst { it.id == note.id }
+                                            val toIdx = localNotesOrder.indexOfFirst { it.id == hitNoteId }
+                                            if (fromIdx >= 0 && toIdx >= 0 &&
+                                                localNotesOrder[fromIdx].isPinned == localNotesOrder[toIdx].isPinned
+                                            ) {
+                                                val updated = localNotesOrder.toMutableList()
+                                                val itemMoved = updated.removeAt(fromIdx)
+                                                updated.add(toIdx, itemMoved)
+                                                localNotesOrder = updated
+                                                didReorderDuringDrag = true
+                                                dragDelta = Offset.Zero
                                             }
                                         }
                                     }
-                                },
-                                onDragEnd = { moved ->
-                                    val dropFolder = hoveredFolderId
-                                    val reordered = didReorderDuringDrag
-                                    val committedOrder = localNotesOrder.map { it.id }
-                                    draggingNoteId = null
-                                    dragDelta = Offset.Zero
-                                    dragMoved = false
-                                    didReorderDuringDrag = false
-                                    hoveredFolderId = null
-                                    when {
-                                        !moved -> {
-                                            selectedIds = if (note.id in selectedIds) {
-                                                selectedIds - note.id
-                                            } else {
-                                                selectedIds + note.id
-                                            }
-                                        }
-                                        dropFolder != null -> {
-                                            localNotesOrder = uiState.visibleNotes
-                                            onMoveNotesToFolderBatch(setOf(note.id), dropFolder)
-                                        }
-                                        reordered -> onReorderNotes(committedOrder)
-                                    }
-                                },
-                                onDragCancel = {
-                                    draggingNoteId = null
-                                    dragDelta = Offset.Zero
-                                    dragMoved = false
-                                    didReorderDuringDrag = false
-                                    hoveredFolderId = null
-                                    localNotesOrder = uiState.visibleNotes
                                 }
-                            )
-
-                        NoteCardItem(
-                            note = note,
-                            folders = uiState.allFolders,
-                            labels = uiState.allLabels,
-                            isDarkTheme = isDarkTheme,
-                            isSelected = note.id in selectedIds,
-                            searchQuery = uiState.searchQuery,
-                            externalModifier = cardModifier,
-                            onRestore = { onRestoreNote(note.id) },
-                            onDeleteForever = { onDeleteNotePermanently(note.id) }
+                            },
+                            onDragEnd = { moved ->
+                                val dropFolder = hoveredFolderId
+                                val reordered = didReorderDuringDrag
+                                val committedOrder = localNotesOrder.map { it.id }
+                                draggingNoteId = null
+                                dragDelta = Offset.Zero
+                                dragMoved = false
+                                didReorderDuringDrag = false
+                                hoveredFolderId = null
+                                when {
+                                    !moved -> {
+                                        selectedIds = if (note.id in selectedIds) {
+                                            selectedIds - note.id
+                                        } else {
+                                            selectedIds + note.id
+                                        }
+                                    }
+                                    dropFolder != null -> {
+                                        localNotesOrder = uiState.visibleNotes
+                                        onMoveNotesToFolderBatch(setOf(note.id), dropFolder)
+                                    }
+                                    reordered -> onReorderNotes(committedOrder)
+                                }
+                            },
+                            onDragCancel = {
+                                draggingNoteId = null
+                                dragDelta = Offset.Zero
+                                dragMoved = false
+                                didReorderDuringDrag = false
+                                hoveredFolderId = null
+                                localNotesOrder = uiState.visibleNotes
+                            }
                         )
+
+                    NoteCardItem(
+                        note = note,
+                        folders = uiState.allFolders,
+                        labels = uiState.allLabels,
+                        isDarkTheme = isDarkTheme,
+                        isSelected = note.id in selectedIds,
+                        searchQuery = uiState.searchQuery,
+                        externalModifier = cardModifier,
+                        onRestore = { onRestoreNote(note.id) },
+                        onDeleteForever = { onDeleteNotePermanently(note.id) }
+                    )
+                }
+
+                if (uiState.viewMode == NoteViewMode.GRID) {
+                    LazyVerticalStaggeredGrid(
+                        columns = StaggeredGridCells.Fixed(2),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalItemSpacing = 10.dp,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("notes_grid_view")
+                    ) {
+                        if (isRootActiveView) {
+                            // 1. Notas ancladas sueltas
+                            if (pinnedRootNotes.isNotEmpty()) {
+                                item(key = "hdr_pinned_root", span = StaggeredGridItemSpan.FullLine) {
+                                    NotesRootSectionHeader("Ancladas")
+                                }
+                                items(pinnedRootNotes, key = { it.id }) { note ->
+                                    buildDraggableCard(note, 1.03f)
+                                }
+                            }
+                            // 2. Carpetas estilo Windows (icono grande + nombre debajo)
+                            if (uiState.allFolders.isNotEmpty()) {
+                                item(key = "hdr_folders_root", span = StaggeredGridItemSpan.FullLine) {
+                                    NotesRootSectionHeader("Carpetas")
+                                }
+                                item(key = "windows_folders_grid_block", span = StaggeredGridItemSpan.FullLine) {
+                                    WindowsFoldersGridBlock(
+                                        folders = uiState.allFolders,
+                                        folderNoteCounts = uiState.folderNoteCounts,
+                                        hoveredFolderId = hoveredFolderId,
+                                        onFolderBoundsChanged = { id, rect -> folderChipBounds[id] = rect },
+                                        onOpenFolder = { folder -> onFolderFilterChange(folder.id) },
+                                        onLongPressFolder = openFolderSheet
+                                    )
+                                }
+                            }
+                            // 3. Notas sin carpeta no ancladas
+                            if (unpinnedRootNotes.isNotEmpty()) {
+                                if (pinnedRootNotes.isNotEmpty() || uiState.allFolders.isNotEmpty()) {
+                                    item(key = "hdr_other_root", span = StaggeredGridItemSpan.FullLine) {
+                                        NotesRootSectionHeader("Otras notas")
+                                    }
+                                }
+                                items(unpinnedRootNotes, key = { it.id }) { note ->
+                                    buildDraggableCard(note, 1.03f)
+                                }
+                            }
+                        } else {
+                            items(localNotesOrder, key = { it.id }) { note ->
+                                buildDraggableCard(note, 1.03f)
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("notes_list_view")
+                    ) {
+                        if (isRootActiveView) {
+                            // 1. Notas ancladas sueltas
+                            if (pinnedRootNotes.isNotEmpty()) {
+                                item(key = "hdr_pinned_root_list") {
+                                    NotesRootSectionHeader("Ancladas")
+                                }
+                                items(pinnedRootNotes, key = { it.id }) { note ->
+                                    buildDraggableCard(note, 1.02f)
+                                }
+                            }
+                            // 2. Carpetas estilo Windows en lista
+                            if (uiState.allFolders.isNotEmpty()) {
+                                item(key = "hdr_folders_root_list") {
+                                    NotesRootSectionHeader("Carpetas")
+                                }
+                                items(uiState.allFolders, key = { "folder_${it.id}" }) { folder ->
+                                    WindowsFolderListRow(
+                                        folder = folder,
+                                        noteCount = uiState.folderNoteCounts[folder.id] ?: 0,
+                                        isDropHover = hoveredFolderId == folder.id,
+                                        onBoundsChanged = { rect -> folderChipBounds[folder.id] = rect },
+                                        onClick = { onFolderFilterChange(folder.id) },
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            openFolderSheet(folder)
+                                        }
+                                    )
+                                }
+                            }
+                            // 3. Notas sin carpeta no ancladas
+                            if (unpinnedRootNotes.isNotEmpty()) {
+                                if (pinnedRootNotes.isNotEmpty() || uiState.allFolders.isNotEmpty()) {
+                                    item(key = "hdr_other_root_list") {
+                                        NotesRootSectionHeader("Otras notas")
+                                    }
+                                }
+                                items(unpinnedRootNotes, key = { it.id }) { note ->
+                                    buildDraggableCard(note, 1.02f)
+                                }
+                            }
+                        } else {
+                            items(localNotesOrder, key = { it.id }) { note ->
+                                buildDraggableCard(note, 1.02f)
+                            }
+                        }
                     }
                 }
             }
@@ -1109,7 +1143,130 @@ fun NotesScreen(
             onDismiss = { showFoldersDialog = false },
             onCreateFolder = onCreateFolder,
             onRenameFolder = onRenameFolder,
-            onDeleteFolder = onDeleteFolder
+            onDeleteFolder = { fid -> onDeleteFolder(fid, true) }
+        )
+    }
+
+    activeContextFolder?.let { ctxFolder ->
+        val noteCount = uiState.folderNoteCounts[ctxFolder.id] ?: 0
+        val folderSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = closeFolderSheet,
+            sheetState = folderSheetState
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(bottom = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Folder,
+                        contentDescription = null,
+                        tint = Color(0xFFF59E0B),
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = ctxFolder.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (noteCount == 1) "1 nota" else "$noteCount notas",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                HorizontalDivider()
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            closeFolderSheet()
+                            onFolderFilterChange(ctxFolder.id)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 12.dp)
+                        .testTag("folder_ctx_open")
+                ) {
+                    Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = NexoOrange)
+                    Text("Abrir carpeta", style = MaterialTheme.typography.bodyLarge)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            closeFolderSheet()
+                            folderRenameTarget = ctxFolder
+                        }
+                        .padding(horizontal = 10.dp, vertical = 12.dp)
+                        .testTag("folder_ctx_rename")
+                ) {
+                    Icon(Icons.Filled.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
+                    Text("Renombrar", style = MaterialTheme.typography.bodyLarge)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            closeFolderSheet()
+                            folderDeleteTarget = ctxFolder
+                        }
+                        .padding(horizontal = 10.dp, vertical = 12.dp)
+                        .testTag("folder_ctx_delete")
+                ) {
+                    Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                    Text("Eliminar", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+
+    folderRenameTarget?.let { target ->
+        RenameNoteFolderDialog(
+            folder = target,
+            existingFolders = uiState.allFolders,
+            onDismiss = { folderRenameTarget = null },
+            onConfirm = { newName ->
+                onRenameFolder(target.id, newName)
+                folderRenameTarget = null
+            }
+        )
+    }
+
+    folderDeleteTarget?.let { target ->
+        val count = uiState.folderNoteCounts[target.id] ?: 0
+        DeleteNoteFolderConfirmDialog(
+            folder = target,
+            noteCount = count,
+            onDismiss = { folderDeleteTarget = null },
+            onMoveToRootAndDelete = {
+                onDeleteFolder(target.id, true)
+                folderDeleteTarget = null
+            },
+            onDeleteAll = {
+                onDeleteFolder(target.id, false)
+                folderDeleteTarget = null
+            }
         )
     }
 
@@ -1916,4 +2073,283 @@ private fun ManageNoteLabelsDialog(
             }
         )
     }
+}
+
+@Composable
+private fun NotesRootSectionHeader(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 4.dp)
+            .testTag("notes_section_hdr_${title.lowercase()}")
+    )
+}
+
+@Composable
+private fun WindowsFoldersGridBlock(
+    folders: List<NoteFolder>,
+    folderNoteCounts: Map<String, Int>,
+    hoveredFolderId: String?,
+    onFolderBoundsChanged: (String, Rect) -> Unit,
+    onOpenFolder: (NoteFolder) -> Unit,
+    onLongPressFolder: (NoteFolder) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val rows = remember(folders) { folders.chunked(3) }
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+    ) {
+        rows.forEach { rowFolders ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                rowFolders.forEach { folder ->
+                    WindowsFolderGridItem(
+                        folder = folder,
+                        noteCount = folderNoteCounts[folder.id] ?: 0,
+                        isDropHover = hoveredFolderId == folder.id,
+                        onBoundsChanged = { rect -> onFolderBoundsChanged(folder.id, rect) },
+                        onClick = { onOpenFolder(folder) },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongPressFolder(folder)
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                repeat(3 - rowFolders.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun WindowsFolderGridItem(
+    folder: NoteFolder,
+    noteCount: Int,
+    isDropHover: Boolean,
+    onBoundsChanged: (Rect) -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isDropHover) {
+            NexoOrange.copy(alpha = 0.14f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        },
+        border = if (isDropHover) {
+            BorderStroke(2.dp, NexoOrange)
+        } else {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+        },
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .onGloballyPositioned { coords -> onBoundsChanged(coords.boundsInRoot()) }
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .testTag("notes_folder_item_${folder.id}")
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Folder,
+                contentDescription = folder.name,
+                tint = Color(0xFFF59E0B),
+                modifier = Modifier.size(64.dp)
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = folder.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (noteCount > 0) {
+                Text(
+                    text = if (noteCount == 1) "1 nota" else "$noteCount notas",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun WindowsFolderListRow(
+    folder: NoteFolder,
+    noteCount: Int,
+    isDropHover: Boolean,
+    onBoundsChanged: (Rect) -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isDropHover) {
+            NexoOrange.copy(alpha = 0.14f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        },
+        border = BorderStroke(
+            width = if (isDropHover) 2.dp else 1.dp,
+            color = if (isDropHover) NexoOrange else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .onGloballyPositioned { coords -> onBoundsChanged(coords.boundsInRoot()) }
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .testTag("notes_folder_item_${folder.id}")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Folder,
+                contentDescription = folder.name,
+                tint = Color(0xFFF59E0B),
+                modifier = Modifier.size(44.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = folder.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (noteCount == 1) "1 nota" else "$noteCount notas",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenameNoteFolderDialog(
+    folder: NoteFolder,
+    existingFolders: List<NoteFolder>,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var input by remember(folder.id) { mutableStateOf(folder.name) }
+    val trimmed = input.trim()
+    val hasInvalidChars = trimmed.contains(Regex("[\\\\/:*?\"<>|]"))
+    val isDuplicate = existingFolders.any { it.id != folder.id && it.name.equals(trimmed, ignoreCase = true) }
+    val errorMsg = when {
+        trimmed.isEmpty() -> "El nombre no puede estar vacío"
+        hasInvalidChars -> "No uses caracteres especiales (\\ / : * ? \" < > |)"
+        isDuplicate -> "Ya existe una carpeta con ese nombre"
+        else -> null
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Renombrar carpeta") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    label = { Text("Nombre de la carpeta") },
+                    singleLine = true,
+                    isError = errorMsg != null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rename_folder_input")
+                )
+                if (errorMsg != null) {
+                    Text(
+                        text = errorMsg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(trimmed) },
+                enabled = errorMsg == null,
+                colors = ButtonDefaults.buttonColors(containerColor = NexoOrange)
+            ) { Text("Guardar") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
+}
+
+@Composable
+private fun DeleteNoteFolderConfirmDialog(
+    folder: NoteFolder,
+    noteCount: Int,
+    onDismiss: () -> Unit,
+    onMoveToRootAndDelete: () -> Unit,
+    onDeleteAll: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Eliminar carpeta «${folder.name}»") },
+        text = {
+            Text(
+                if (noteCount == 0) {
+                    "¿Deseas eliminar esta carpeta vacía?"
+                } else {
+                    "Esta carpeta contiene $noteCount ${if (noteCount == 1) "nota" else "notas"}. ¿Quieres mover su contenido a la pantalla principal de Notas o eliminar todo?"
+                }
+            )
+        },
+        confirmButton = {
+            if (noteCount == 0) {
+                Button(
+                    onClick = onMoveToRootAndDelete,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Eliminar") }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = onDeleteAll) {
+                        Text("Eliminar todo", color = MaterialTheme.colorScheme.error)
+                    }
+                    Button(
+                        onClick = onMoveToRootAndDelete,
+                        colors = ButtonDefaults.buttonColors(containerColor = NexoOrange)
+                    ) { Text("Mover a raíz") }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
 }
