@@ -15,10 +15,13 @@ data class PendingNoteFormatting(
     val italic: Boolean = false,
     val underline: Boolean = false,
     val strikethrough: Boolean = false,
-    val headingLevel: Int = 0
+    val headingLevel: Int = 0,
+    val highlightColorHex: String? = null,
+    val textColorHex: String? = null
 ) {
     val hasAny: Boolean
-        get() = bold || italic || underline || strikethrough || headingLevel > 0
+        get() = bold || italic || underline || strikethrough || headingLevel > 0 ||
+            !highlightColorHex.isNullOrBlank() || !textColorHex.isNullOrBlank()
 }
 
 /**
@@ -84,7 +87,9 @@ object NoteFormattingEngine {
                 italic = pending.italic,
                 underline = pending.underline,
                 strikethrough = pending.strikethrough,
-                headingLevel = pending.headingLevel
+                headingLevel = pending.headingLevel,
+                highlightColorHex = pending.highlightColorHex,
+                textColorHex = pending.textColorHex
             )
         }
 
@@ -173,7 +178,9 @@ object NoteFormattingEngine {
             italic = overlapping.any { it.italic },
             underline = overlapping.any { it.underline },
             strikethrough = overlapping.any { it.strikethrough },
-            headingLevel = overlapping.maxOf { it.headingLevel }
+            headingLevel = overlapping.maxOf { it.headingLevel },
+            highlightColorHex = overlapping.firstOrNull { !it.highlightColorHex.isNullOrBlank() }?.highlightColorHex,
+            textColorHex = overlapping.firstOrNull { !it.textColorHex.isNullOrBlank() }?.textColorHex
         )
     }
 
@@ -205,12 +212,16 @@ object NoteFormattingEngine {
                         span.bold || span.headingLevel > 0 -> FontWeight.Bold
                         else -> null
                     }
+                    val bgColor = parseHexColor(span.highlightColorHex)
+                    val fgColor = parseHexColor(span.textColorHex)
                     addStyle(
                         style = SpanStyle(
                             fontWeight = weight,
                             fontStyle = if (span.italic) FontStyle.Italic else null,
                             textDecoration = dec,
-                            fontSize = size
+                            fontSize = size,
+                            background = bgColor ?: Color.Unspecified,
+                            color = fgColor ?: Color.Unspecified
                         ),
                         start = s,
                         end = e
@@ -235,8 +246,16 @@ object NoteFormattingEngine {
         }
     }
 
+    fun parseHexColor(hex: String?): Color? {
+        val clean = hex?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching {
+            Color(android.graphics.Color.parseColor(clean))
+        }.getOrNull()
+    }
+
     private fun isEmptyStyle(span: NoteTextSpan): Boolean =
-        !span.bold && !span.italic && !span.underline && !span.strikethrough && span.headingLevel == 0
+        !span.bold && !span.italic && !span.underline && !span.strikethrough &&
+            span.headingLevel == 0 && span.highlightColorHex.isNullOrBlank() && span.textColorHex.isNullOrBlank()
 
     private fun normalizeSpans(spans: List<NoteTextSpan>, maxLen: Int): List<NoteTextSpan> {
         return spans.mapNotNull { s ->

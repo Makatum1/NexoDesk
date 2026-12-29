@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +31,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -54,7 +57,6 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FormatBold
 import androidx.compose.material.icons.filled.FormatItalic
-import androidx.compose.material.icons.filled.FormatUnderlined
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -107,6 +109,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -149,7 +153,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun NoteEditorScreen(
     note: NoteModel,
@@ -503,13 +507,23 @@ fun NoteEditorScreen(
                                     onUpdateNote = onUpdateNote
                                 )
                             },
-                            onToggleUnderline = {
+                            onSelectHighlight = { hex ->
                                 applyFormatToggle(
                                     note = note,
                                     selection = bodySelection,
                                     pending = pendingFormat,
-                                    updatePending = { pendingFormat = it.copy(underline = !it.underline) },
-                                    transformSpan = { s -> s.copy(underline = !s.underline) },
+                                    updatePending = { pendingFormat = it.copy(highlightColorHex = hex) },
+                                    transformSpan = { s -> s.copy(highlightColorHex = hex) },
+                                    onUpdateNote = onUpdateNote
+                                )
+                            },
+                            onSelectTextColor = { hex ->
+                                applyFormatToggle(
+                                    note = note,
+                                    selection = bodySelection,
+                                    pending = pendingFormat,
+                                    updatePending = { pendingFormat = it.copy(textColorHex = hex) },
+                                    transformSpan = { s -> s.copy(textColorHex = hex) },
                                     onUpdateNote = onUpdateNote
                                 )
                             },
@@ -520,22 +534,6 @@ fun NoteEditorScreen(
                                     pending = pendingFormat,
                                     updatePending = { pendingFormat = it.copy(strikethrough = !it.strikethrough) },
                                     transformSpan = { s -> s.copy(strikethrough = !s.strikethrough) },
-                                    onUpdateNote = onUpdateNote
-                                )
-                            },
-                            onHeading = { level ->
-                                applyFormatToggle(
-                                    note = note,
-                                    selection = bodySelection,
-                                    pending = pendingFormat,
-                                    updatePending = {
-                                        val nextLevel = if (it.headingLevel == level) 0 else level
-                                        it.copy(headingLevel = nextLevel)
-                                    },
-                                    transformSpan = { s ->
-                                        val nextLevel = if (s.headingLevel == level) 0 else level
-                                        s.copy(headingLevel = nextLevel)
-                                    },
                                     onUpdateNote = onUpdateNote
                                 )
                             },
@@ -807,9 +805,18 @@ fun NoteEditorScreen(
                     NotesSearchEngine.highlightMatches(note.title, searchQuery, activeTitleIdx)
                 }
                 var titleSelection by remember(note.id) { mutableStateOf(TextRange(note.title.length)) }
+                var titleFocused by remember(note.id) { mutableStateOf(false) }
+                var lastTitleLayout by remember(note.id) { mutableStateOf<TextLayoutResult?>(null) }
                 val safeTitleSel = TextRange(
                     titleSelection.start.coerceIn(0, annotatedTitle.length),
                     titleSelection.end.coerceIn(0, annotatedTitle.length)
+                )
+                val titleBringIntoView = rememberCursorAutoScrollRequester(
+                    key = "title_${note.id}",
+                    isFocused = titleFocused,
+                    selection = safeTitleSel,
+                    text = note.title,
+                    layout = lastTitleLayout
                 )
                 BasicTextField(
                     value = TextFieldValue(annotatedTitle, safeTitleSel),
@@ -819,19 +826,28 @@ fun NoteEditorScreen(
                             onUpdateNote(true) { cur -> cur.copy(title = nextVal.text) }
                         }
                     },
-                    textStyle = MaterialTheme.typography.headlineSmall.copy(
+                    onTextLayout = { lastTitleLayout = it },
+                    textStyle = MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = 27.sp,
+                        lineHeight = 33.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     ),
                     cursorBrush = SolidColor(NexoOrange),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .bringIntoViewRequester(titleBringIntoView)
+                        .onFocusChanged { titleFocused = it.isFocused }
                         .testTag("note_editor_title_input"),
                     decorationBox = { inner ->
                         if (note.title.isEmpty()) {
                             Text(
                                 text = "Título",
-                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontSize = 27.sp,
+                                    lineHeight = 33.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                             )
                         }
@@ -849,12 +865,21 @@ fun NoteEditorScreen(
                         }
                     )
                 } else {
+                    val safeBodySel = TextRange(
+                        bodySelection.start.coerceIn(0, annotatedBody.length),
+                        bodySelection.end.coerceIn(0, annotatedBody.length)
+                    )
                     val fieldValue = TextFieldValue(
                         annotatedString = annotatedBody,
-                        selection = TextRange(
-                            bodySelection.start.coerceIn(0, annotatedBody.length),
-                            bodySelection.end.coerceIn(0, annotatedBody.length)
-                        )
+                        selection = safeBodySel
+                    )
+                    var bodyFocused by remember(note.id) { mutableStateOf(false) }
+                    val bodyBringIntoView = rememberCursorAutoScrollRequester(
+                        key = "body_${note.id}",
+                        isFocused = bodyFocused,
+                        selection = safeBodySel,
+                        text = note.body,
+                        layout = lastBodyLayout
                     )
                     BasicTextField(
                         value = fieldValue,
@@ -890,6 +915,8 @@ fun NoteEditorScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 240.dp)
+                            .bringIntoViewRequester(bodyBringIntoView)
+                            .onFocusChanged { bodyFocused = it.isFocused }
                             .testTag("note_editor_body_input"),
                         decorationBox = { inner ->
                             if (note.body.isEmpty()) {
@@ -1007,6 +1034,34 @@ fun NoteEditorScreen(
             initialColor = note.color,
             initialBackground = note.background,
             isDarkTheme = isDarkTheme,
+            textColorSection = if (note.type == NoteType.TEXT) {
+                {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Color de letra (selección)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        NoteColorSwatchRow(
+                            colors = NOTE_TEXT_COLOR_SWATCHES,
+                            selectedHex = pendingFormat.textColorHex,
+                            noneLabel = "Automático",
+                            onSelect = { hex ->
+                                applyFormatToggle(
+                                    note = note,
+                                    selection = bodySelection,
+                                    pending = pendingFormat,
+                                    updatePending = { pendingFormat = it.copy(textColorHex = hex) },
+                                    transformSpan = { s -> s.copy(textColorHex = hex) },
+                                    onUpdateNote = onUpdateNote
+                                )
+                            }
+                        )
+                    }
+                }
+            } else {
+                null
+            },
             onDismiss = { showAppearanceDialog = false },
             onApply = { c, bg ->
                 onUpdateNote(true) { cur -> cur.copy(color = c, background = bg) }
@@ -1179,48 +1234,194 @@ private fun SheetActionRow(
     }
 }
 
+private val NOTE_HIGHLIGHT_SWATCHES: List<Pair<String, String>> = listOf(
+    "Amarillo" to "#FFF59D",
+    "Verde" to "#C8E6C9",
+    "Azul" to "#BBDEFB",
+    "Rosa" to "#F8BBD0",
+    "Naranja" to "#FFE0B2",
+    "Morado" to "#E1BEE7"
+)
+
+private val NOTE_TEXT_COLOR_SWATCHES: List<Pair<String, String>> = listOf(
+    "Negro" to "#171C24",
+    "Gris" to "#5F6368",
+    "Rojo" to "#D32F2F",
+    "Naranja" to "#E65100",
+    "Verde" to "#2E7D32",
+    "Azul" to "#1565C0",
+    "Morado" to "#6A1B9A"
+)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun rememberCursorAutoScrollRequester(
+    key: String,
+    isFocused: Boolean,
+    selection: TextRange,
+    text: String,
+    layout: TextLayoutResult?
+): BringIntoViewRequester {
+    val requester = remember(key) { BringIntoViewRequester() }
+    var lastSelection by remember(key) { mutableStateOf<TextRange?>(null) }
+    var lastText by remember(key) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(isFocused, selection, text, layout) {
+        val textLayout = layout ?: return@LaunchedEffect
+        if (!isFocused) return@LaunchedEffect
+        if (selection == lastSelection && text == lastText) return@LaunchedEffect
+        lastSelection = selection
+        lastText = text
+        val offset = selection.end.coerceIn(0, textLayout.layoutInput.text.length)
+        val rawRect = runCatching { textLayout.getCursorRect(offset) }.getOrNull() ?: return@LaunchedEffect
+        val safeRect = Rect(
+            left = (rawRect.left - 16f).coerceAtLeast(0f),
+            top = (rawRect.top - 24f).coerceAtLeast(0f),
+            right = (rawRect.right + 16f).coerceAtLeast(rawRect.left + 2f),
+            bottom = (rawRect.bottom + 72f).coerceAtLeast(rawRect.top + 2f)
+        )
+        runCatching { requester.bringIntoView(safeRect) }
+    }
+    return requester
+}
+
+@Composable
+private fun NoteColorSwatchRow(
+    colors: List<Pair<String, String>>,
+    selectedHex: String?,
+    noneLabel: String,
+    onSelect: (String?) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AssistChip(
+            onClick = { onSelect(null) },
+            label = { Text(noneLabel, style = MaterialTheme.typography.labelSmall) },
+            border = if (selectedHex == null) BorderStroke(1.5.dp, NexoOrange) else null
+        )
+        colors.forEach { (label, hex) ->
+            val active = selectedHex.equals(hex, ignoreCase = true)
+            val parsed = NoteFormattingEngine.parseHexColor(hex) ?: Color.Gray
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(parsed)
+                    .border(
+                        width = if (active) 2.5.dp else 1.dp,
+                        color = if (active) NexoOrange else MaterialTheme.colorScheme.outline,
+                        shape = CircleShape
+                    )
+                    .clickable { onSelect(hex) }
+                    .testTag("note_swatch_$label")
+            )
+        }
+    }
+}
+
 @Composable
 private fun NoteFormattingRibbon(
     pending: PendingNoteFormatting,
     onToggleBold: () -> Unit,
     onToggleItalic: () -> Unit,
-    onToggleUnderline: () -> Unit,
+    onSelectHighlight: (String?) -> Unit,
+    onSelectTextColor: (String?) -> Unit,
     onToggleStrike: () -> Unit,
-    onHeading: (Int) -> Unit,
     onClearFormat: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        FormatTogglePill(active = pending.headingLevel == 1, onClick = { onHeading(1) }) {
-            Text("H1", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+    var openPalette by remember { mutableStateOf<String?>(null) } // "highlight" | "text" | null
+    Column(modifier = Modifier.fillMaxWidth()) {
+        AnimatedVisibility(visible = openPalette != null) {
+            Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                if (openPalette == "highlight") {
+                    NoteColorSwatchRow(
+                        colors = NOTE_HIGHLIGHT_SWATCHES,
+                        selectedHex = pending.highlightColorHex,
+                        noneLabel = "Sin rotulador",
+                        onSelect = { hex ->
+                            onSelectHighlight(hex)
+                            openPalette = null
+                        }
+                    )
+                } else if (openPalette == "text") {
+                    NoteColorSwatchRow(
+                        colors = NOTE_TEXT_COLOR_SWATCHES,
+                        selectedHex = pending.textColorHex,
+                        noneLabel = "Automático",
+                        onSelect = { hex ->
+                            onSelectTextColor(hex)
+                            openPalette = null
+                        }
+                    )
+                }
+            }
         }
-        FormatTogglePill(active = pending.headingLevel == 2, onClick = { onHeading(2) }) {
-            Text("H2", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
-        }
-        FormatTogglePill(active = pending.bold, onClick = onToggleBold) {
-            Icon(Icons.Filled.FormatBold, contentDescription = "Negrita", modifier = Modifier.size(18.dp))
-        }
-        FormatTogglePill(active = pending.italic, onClick = onToggleItalic) {
-            Icon(Icons.Filled.FormatItalic, contentDescription = "Cursiva", modifier = Modifier.size(18.dp))
-        }
-        FormatTogglePill(active = pending.underline, onClick = onToggleUnderline) {
-            Icon(Icons.Filled.FormatUnderlined, contentDescription = "Subrayado", modifier = Modifier.size(18.dp))
-        }
-        FormatTogglePill(active = pending.strikethrough, onClick = onToggleStrike) {
-            Icon(Icons.Filled.StrikethroughS, contentDescription = "Tachado", modifier = Modifier.size(18.dp))
-        }
-        FormatTogglePill(active = false, onClick = onClearFormat) {
-            Icon(
-                painter = painterResource(id = R.drawable.ic_eraser),
-                contentDescription = "Borrar formato",
-                modifier = Modifier.size(18.dp)
-            )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FormatTogglePill(active = pending.bold, onClick = onToggleBold, tag = "note_fmt_bold") {
+                Icon(Icons.Filled.FormatBold, contentDescription = "Negrita", modifier = Modifier.size(18.dp))
+            }
+            FormatTogglePill(active = pending.italic, onClick = onToggleItalic, tag = "note_fmt_italic") {
+                Icon(Icons.Filled.FormatItalic, contentDescription = "Cursiva", modifier = Modifier.size(18.dp))
+            }
+            val highlightColor = NoteFormattingEngine.parseHexColor(pending.highlightColorHex)
+            FormatTogglePill(
+                active = !pending.highlightColorHex.isNullOrBlank() || openPalette == "highlight",
+                onClick = { openPalette = if (openPalette == "highlight") null else "highlight" },
+                tag = "note_fmt_highlight"
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Filled.Brush, contentDescription = "Rotulador subrayador", modifier = Modifier.size(16.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(16.dp)
+                            .height(3.dp)
+                            .background(highlightColor ?: Color(0xFFFFF59D), RoundedCornerShape(2.dp))
+                    )
+                }
+            }
+            val fgColor = NoteFormattingEngine.parseHexColor(pending.textColorHex)
+            FormatTogglePill(
+                active = !pending.textColorHex.isNullOrBlank() || openPalette == "text",
+                onClick = { openPalette = if (openPalette == "text") null else "text" },
+                tag = "note_fmt_text_color"
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        "A",
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = fgColor ?: MaterialTheme.colorScheme.onSurface
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(16.dp)
+                            .height(3.dp)
+                            .background(fgColor ?: NexoOrange, RoundedCornerShape(2.dp))
+                    )
+                }
+            }
+            FormatTogglePill(active = pending.strikethrough, onClick = onToggleStrike, tag = "note_fmt_strike") {
+                Icon(Icons.Filled.StrikethroughS, contentDescription = "Tachado", modifier = Modifier.size(18.dp))
+            }
+            FormatTogglePill(active = false, onClick = onClearFormat, tag = "note_fmt_clear") {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_eraser),
+                    contentDescription = "Borrar formato",
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }
@@ -1229,13 +1430,15 @@ private fun NoteFormattingRibbon(
 private fun FormatTogglePill(
     active: Boolean,
     onClick: () -> Unit,
+    tag: String = "",
     content: @Composable () -> Unit
 ) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(8.dp),
         color = if (active) NexoOrange.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = if (active) BorderStroke(1.dp, NexoOrange) else null
+        border = if (active) BorderStroke(1.dp, NexoOrange) else null,
+        modifier = if (tag.isNotEmpty()) Modifier.testTag(tag) else Modifier
     ) {
         Box(
             contentAlignment = Alignment.Center,

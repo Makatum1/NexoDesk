@@ -109,7 +109,9 @@ data class NoteTextSpan(
     val italic: Boolean = false,
     val underline: Boolean = false,
     val strikethrough: Boolean = false,
-    val headingLevel: Int = 0
+    val headingLevel: Int = 0,
+    val highlightColorHex: String? = null,
+    val textColorHex: String? = null
 )
 
 data class NoteFolder(
@@ -284,6 +286,8 @@ object NotesJsonSerializer {
                     put("underline", s.underline)
                     put("strikethrough", s.strikethrough)
                     put("headingLevel", s.headingLevel)
+                    if (!s.highlightColorHex.isNullOrBlank()) put("highlightColorHex", s.highlightColorHex)
+                    if (!s.textColorHex.isNullOrBlank()) put("textColorHex", s.textColorHex)
                 }
             )
         }
@@ -303,7 +307,9 @@ object NotesJsonSerializer {
                     italic = obj.optBoolean("italic", false),
                     underline = obj.optBoolean("underline", false),
                     strikethrough = obj.optBoolean("strikethrough", false),
-                    headingLevel = obj.optInt("headingLevel", 0)
+                    headingLevel = obj.optInt("headingLevel", 0),
+                    highlightColorHex = obj.optString("highlightColorHex", "").takeIf { it.isNotBlank() },
+                    textColorHex = obj.optString("textColorHex", "").takeIf { it.isNotBlank() }
                 )
             }
         }.getOrDefault(emptyList())

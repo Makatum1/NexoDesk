@@ -8,9 +8,11 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -395,5 +397,86 @@ class NotesAuditBacklogTest {
         }
         composeRule.onNodeWithTag("list_notes_button").performClick()
         assertTrue(openedNotes)
+    }
+
+    @Test
+    fun `notes formatting supports highlight and text color roundtrip without H1 H2`() {
+        val initialSpans = com.example.engine.notes.NoteFormattingEngine.toggleStyleOnSelection(
+            textLength = 15,
+            spans = emptyList(),
+            selStart = 0,
+            selEnd = 5,
+            transform = { it.copy(bold = true, highlightColorHex = "#FFF59D", textColorHex = "#D32F2F") }
+        )
+        val encoded = com.example.model.notes.NotesJsonSerializer.encodeSpans(initialSpans)
+        val decoded = com.example.model.notes.NotesJsonSerializer.decodeSpans(encoded)
+        assertEquals(1, decoded.size)
+        assertEquals("#FFF59D", decoded.first().highlightColorHex)
+        assertEquals("#D32F2F", decoded.first().textColorHex)
+        assertTrue(decoded.first().bold)
+
+        val annotated = com.example.engine.notes.NoteFormattingEngine.buildAnnotatedBody("Texto resaltado", decoded)
+        assertEquals(1, annotated.spanStyles.size)
+        val style = annotated.spanStyles.first().item
+        assertEquals(androidx.compose.ui.graphics.Color(0xFFFFF59D), style.background)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFFD32F2F), style.color)
+    }
+
+    @Test
+    fun `note editor ribbon hides H1 H2 and color dialog shows text color first`() {
+        val note = NoteModel(id = "n-fmt", title = "Mi nota", body = "Texto de prueba")
+        composeRule.setContent {
+            NexoDeskTheme(themeMode = AppThemeMode.LIGHT) {
+                com.example.ui.notes.NoteEditorScreen(
+                    note = note,
+                    folders = emptyList(),
+                    labels = emptyList(),
+                    canUndo = false,
+                    canRedo = false,
+                    isDarkTheme = false,
+                    onUpdateNote = { _, _ -> },
+                    onUndo = {},
+                    onRedo = {},
+                    onFlushAutoSave = {},
+                    onRequestExit = {},
+                    onRelocateFile = {},
+                    onDuplicate = {},
+                    onSend = {},
+                    onMoveToTrash = {},
+                    onCreateFolder = {},
+                    onCreateLabel = {},
+                    onOpenReminderDialog = {},
+                    onTakePhoto = {},
+                    onPickImage = {},
+                    onOpenDrawing = {},
+                    onToggleRecordAudio = {},
+                    onPickAudioFile = {},
+                    onTogglePlayAudio = {}
+                )
+            }
+        }
+
+        // Abrir barra de formato Aa
+        composeRule.onNodeWithTag("note_editor_format_toggle").performClick()
+        composeRule.onNodeWithText("H1").assertDoesNotExist()
+        composeRule.onNodeWithText("H2").assertDoesNotExist()
+        composeRule.onNodeWithTag("note_fmt_bold").assertIsDisplayed()
+        composeRule.onNodeWithTag("note_fmt_italic").assertIsDisplayed()
+        composeRule.onNodeWithTag("note_fmt_highlight").assertIsDisplayed()
+        composeRule.onNodeWithTag("note_fmt_text_color").assertIsDisplayed()
+        composeRule.onNodeWithTag("note_fmt_strike").assertIsDisplayed()
+        composeRule.onNodeWithTag("note_fmt_clear").assertIsDisplayed()
+
+        // Pulsar rotulador abre paleta de colores
+        composeRule.onNodeWithTag("note_fmt_highlight").performClick()
+        composeRule.onNodeWithTag("note_swatch_Amarillo").assertIsDisplayed()
+
+        // Abrir apartado de color muestra Color de letra primero
+        composeRule.onNodeWithTag("note_editor_palette_button").performClick()
+        composeRule.onNodeWithText("Color de letra (selección)").assertIsDisplayed()
+        composeRule.onNodeWithText("Color de tarjeta").assertIsDisplayed()
+        val textColorBounds = composeRule.onNodeWithText("Color de letra (selección)").fetchSemanticsNode().boundsInRoot
+        val cardColorBounds = composeRule.onNodeWithText("Color de tarjeta").fetchSemanticsNode().boundsInRoot
+        assertTrue(textColorBounds.top < cardColorBounds.top)
     }
 }

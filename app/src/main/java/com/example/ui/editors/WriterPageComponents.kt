@@ -3,6 +3,7 @@ package com.example.ui.editors
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +22,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -52,6 +55,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -68,6 +72,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
@@ -376,6 +381,7 @@ internal class PaginatedSliceVisualTransformation(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PaginatedSliceTextEditor(
     pageIndex: Int,
@@ -453,10 +459,45 @@ internal fun PaginatedSliceTextEditor(
     }
 
     val defaultInk = if (isDarkPaper) Color(0xFFE8ECF2) else Color(0xFF171C24)
+    val bringIntoViewRequester = remember(pageIndex, run.firstBlockIndex) { BringIntoViewRequester() }
+    var lastTextLayout by remember(pageIndex, run.firstBlockIndex) { mutableStateOf<TextLayoutResult?>(null) }
+    var isFocusedLocally by remember(pageIndex, run.firstBlockIndex) { mutableStateOf(false) }
+    var lastAutoScrollSel by remember(pageIndex, run.firstBlockIndex) { mutableStateOf<TextRange?>(null) }
+    var lastAutoScrollText by remember(pageIndex, run.firstBlockIndex) { mutableStateOf<String?>(null) }
+    var lastAutoScrollNonce by remember(pageIndex, run.firstBlockIndex) { mutableIntStateOf(-1) }
+
+    LaunchedEffect(
+        isFocusedLocally,
+        fieldValue.selection,
+        fieldValue.text,
+        cursorTransferNonce,
+        lastTextLayout
+    ) {
+        val layout = lastTextLayout ?: return@LaunchedEffect
+        if (!isFocusedLocally) return@LaunchedEffect
+        val changed = fieldValue.selection != lastAutoScrollSel ||
+            fieldValue.text != lastAutoScrollText ||
+            cursorTransferNonce != lastAutoScrollNonce
+        if (!changed) return@LaunchedEffect
+        lastAutoScrollSel = fieldValue.selection
+        lastAutoScrollText = fieldValue.text
+        lastAutoScrollNonce = cursorTransferNonce
+        val maxIdx = layout.layoutInput.text.length
+        val offset = fieldValue.selection.end.coerceIn(0, maxIdx)
+        val rawRect = runCatching { layout.getCursorRect(offset) }.getOrNull() ?: return@LaunchedEffect
+        val safeRect = Rect(
+            left = (rawRect.left - 24f).coerceAtLeast(0f),
+            top = (rawRect.top - 24f).coerceAtLeast(0f),
+            right = (rawRect.right + 24f).coerceAtLeast(rawRect.left + 2f),
+            bottom = (rawRect.bottom + 72f).coerceAtLeast(rawRect.top + 2f)
+        )
+        runCatching { bringIntoViewRequester.bringIntoView(safeRect) }
+    }
 
     BasicTextField(
         value = fieldValue,
         readOnly = readOnly,
+        onTextLayout = { lastTextLayout = it },
         onValueChange = { nextValue ->
             val oldText = fieldValue.text
             val oldSel = fieldValue.selection
@@ -510,8 +551,10 @@ internal fun PaginatedSliceTextEditor(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (fillRemainingPage) Modifier.heightIn(min = 240.dp) else Modifier.heightIn(min = 28.dp))
+            .bringIntoViewRequester(bringIntoViewRequester)
             .focusRequester(focusRequester)
             .onFocusChanged { focusState ->
+                isFocusedLocally = focusState.isFocused
                 if (focusState.isFocused) {
                     onFocused()
                     val globalSel = TextRange(

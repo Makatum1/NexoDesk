@@ -163,6 +163,7 @@ fun NoteAppearancePickerDialog(
     initialColor: NoteColorOption,
     initialBackground: NoteBackgroundOption,
     isDarkTheme: Boolean,
+    textColorSection: (@Composable () -> Unit)? = null,
     onDismiss: () -> Unit,
     onApply: (NoteColorOption, NoteBackgroundOption) -> Unit
 ) {
@@ -174,6 +175,7 @@ fun NoteAppearancePickerDialog(
         title = { Text("Color y fondo") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                textColorSection?.invoke()
                 Text("Color de tarjeta", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
