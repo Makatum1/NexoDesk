@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -118,6 +119,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -1263,13 +1265,24 @@ private fun rememberCursorAutoScrollRequester(
     layout: TextLayoutResult?
 ): BringIntoViewRequester {
     val requester = remember(key) { BringIntoViewRequester() }
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
     var lastSelection by remember(key) { mutableStateOf<TextRange?>(null) }
     var lastText by remember(key) { mutableStateOf<String?>(null) }
+    var lastImeBottomPx by remember(key) { mutableIntStateOf(0) }
 
-    LaunchedEffect(isFocused, selection, text, layout) {
+    LaunchedEffect(isFocused, selection, text, layout, imeBottomPx) {
         val textLayout = layout ?: return@LaunchedEffect
-        if (!isFocused) return@LaunchedEffect
-        if (selection == lastSelection && text == lastText) return@LaunchedEffect
+        if (!isFocused) {
+            lastImeBottomPx = imeBottomPx
+            return@LaunchedEffect
+        }
+        val imeGrew = imeBottomPx > lastImeBottomPx && imeBottomPx > 0
+        lastImeBottomPx = imeBottomPx
+        val layoutMatchesText = textLayout.layoutInput.text.text == text
+        if (!layoutMatchesText) return@LaunchedEffect
+        val cursorChanged = selection != lastSelection || text != lastText
+        if (!cursorChanged && !imeGrew) return@LaunchedEffect
         lastSelection = selection
         lastText = text
         val offset = selection.end.coerceIn(0, textLayout.layoutInput.text.length)
@@ -1278,7 +1291,7 @@ private fun rememberCursorAutoScrollRequester(
             left = (rawRect.left - 16f).coerceAtLeast(0f),
             top = (rawRect.top - 24f).coerceAtLeast(0f),
             right = (rawRect.right + 16f).coerceAtLeast(rawRect.left + 2f),
-            bottom = (rawRect.bottom + 72f).coerceAtLeast(rawRect.top + 2f)
+            bottom = (rawRect.bottom + 96f).coerceAtLeast(rawRect.top + 2f)
         )
         runCatching { requester.bringIntoView(safeRect) }
     }

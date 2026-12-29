@@ -16,9 +16,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -62,6 +64,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -460,28 +463,41 @@ internal fun PaginatedSliceTextEditor(
 
     val defaultInk = if (isDarkPaper) Color(0xFFE8ECF2) else Color(0xFF171C24)
     val bringIntoViewRequester = remember(pageIndex, run.firstBlockIndex) { BringIntoViewRequester() }
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
     var lastTextLayout by remember(pageIndex, run.firstBlockIndex) { mutableStateOf<TextLayoutResult?>(null) }
+    var lastAutoScrollLayout by remember(pageIndex, run.firstBlockIndex) { mutableStateOf<TextLayoutResult?>(null) }
     var isFocusedLocally by remember(pageIndex, run.firstBlockIndex) { mutableStateOf(false) }
     var lastAutoScrollSel by remember(pageIndex, run.firstBlockIndex) { mutableStateOf<TextRange?>(null) }
     var lastAutoScrollText by remember(pageIndex, run.firstBlockIndex) { mutableStateOf<String?>(null) }
     var lastAutoScrollNonce by remember(pageIndex, run.firstBlockIndex) { mutableIntStateOf(-1) }
+    var lastImeBottomPx by remember(pageIndex, run.firstBlockIndex) { mutableIntStateOf(0) }
 
     LaunchedEffect(
         isFocusedLocally,
         fieldValue.selection,
         fieldValue.text,
         cursorTransferNonce,
-        lastTextLayout
+        lastTextLayout,
+        imeBottomPx
     ) {
         val layout = lastTextLayout ?: return@LaunchedEffect
-        if (!isFocusedLocally) return@LaunchedEffect
+        if (!isFocusedLocally) {
+            lastImeBottomPx = imeBottomPx
+            return@LaunchedEffect
+        }
+        val imeGrew = imeBottomPx > lastImeBottomPx && imeBottomPx > 0
+        lastImeBottomPx = imeBottomPx
+        val textChanged = fieldValue.text != lastAutoScrollText
+        if (textChanged && layout === lastAutoScrollLayout) return@LaunchedEffect
         val changed = fieldValue.selection != lastAutoScrollSel ||
-            fieldValue.text != lastAutoScrollText ||
+            textChanged ||
             cursorTransferNonce != lastAutoScrollNonce
-        if (!changed) return@LaunchedEffect
+        if (!changed && !imeGrew) return@LaunchedEffect
         lastAutoScrollSel = fieldValue.selection
         lastAutoScrollText = fieldValue.text
         lastAutoScrollNonce = cursorTransferNonce
+        lastAutoScrollLayout = layout
         val maxIdx = layout.layoutInput.text.length
         val offset = fieldValue.selection.end.coerceIn(0, maxIdx)
         val rawRect = runCatching { layout.getCursorRect(offset) }.getOrNull() ?: return@LaunchedEffect
@@ -489,7 +505,7 @@ internal fun PaginatedSliceTextEditor(
             left = (rawRect.left - 24f).coerceAtLeast(0f),
             top = (rawRect.top - 24f).coerceAtLeast(0f),
             right = (rawRect.right + 24f).coerceAtLeast(rawRect.left + 2f),
-            bottom = (rawRect.bottom + 72f).coerceAtLeast(rawRect.top + 2f)
+            bottom = (rawRect.bottom + 96f).coerceAtLeast(rawRect.top + 2f)
         )
         runCatching { bringIntoViewRequester.bringIntoView(safeRect) }
     }
