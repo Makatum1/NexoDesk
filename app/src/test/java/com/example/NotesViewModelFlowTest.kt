@@ -228,4 +228,54 @@ class NotesViewModelFlowTest {
             notesJob.cancel()
         }
     }
+
+    @Test
+    fun `private folder is created by default protected and locks on exit`() {
+        val vm = NexoDeskViewModel(context.applicationContext as Application)
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val notesJob = scope.launch { vm.notesUiState.collect {} }
+        val settingsJob = scope.launch { vm.settingsFlow.collect {} }
+        val unlockJob = scope.launch { vm.isPrivateFolderUnlocked.collect {} }
+        try {
+            waitUntilMain {
+                vm.notesUiState.value.allFolders.any {
+                    it.id == com.example.data.notes.NotesRepository.PRIVATE_FOLDER_ID && it.name == "Privadas"
+                }
+            }
+            val privId = com.example.data.notes.NotesRepository.PRIVATE_FOLDER_ID
+            assertFalse(vm.isPrivateFolderUnlocked.value)
+
+            // No se puede renombrar ni borrar
+            vm.renameNoteFolder(privId, "Otra")
+            vm.deleteNoteFolder(privId, moveNotesToRoot = true)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(100)
+            assertTrue(vm.notesUiState.value.allFolders.any { it.id == privId && it.name == "Privadas" })
+
+            // Configurar PIN y desbloquear
+            val testPin = listOf("2", "4", "6", "8").joinToString("")
+            vm.configurePrivateNotesPinAndUnlock(testPin)
+            waitUntilMain { vm.isPrivateFolderUnlocked.value && vm.notesUiState.value.selectedFolderId == privId }
+            assertTrue(vm.isPrivateFolderUnlocked.value)
+
+            // Al salir de Privadas se bloquea automáticamente
+            vm.setNoteFolderFilter(null)
+            waitUntilMain { !vm.isPrivateFolderUnlocked.value }
+            assertFalse(vm.isPrivateFolderUnlocked.value)
+
+            // PIN incorrecto falla, PIN correcto desbloquea
+            assertFalse(vm.unlockPrivateFolderWithPin("0000"))
+            assertFalse(vm.isPrivateFolderUnlocked.value)
+            assertTrue(vm.unlockPrivateFolderWithPin(testPin))
+            assertTrue(vm.isPrivateFolderUnlocked.value)
+
+            // lockPrivateFolder vuelve a bloquear
+            vm.lockPrivateFolder()
+            assertFalse(vm.isPrivateFolderUnlocked.value)
+        } finally {
+            notesJob.cancel()
+            settingsJob.cancel()
+            unlockJob.cancel()
+        }
+    }
 }

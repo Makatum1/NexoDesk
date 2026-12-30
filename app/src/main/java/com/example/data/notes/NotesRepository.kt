@@ -24,6 +24,14 @@ class NotesRepository(
     companion object {
         const val TRASH_RETENTION_DAYS = 7L
         const val TRASH_RETENTION_MILLIS = TRASH_RETENTION_DAYS * 24L * 60L * 60L * 1000L
+        const val PRIVATE_FOLDER_ID = "nexodesk_private_notes_folder"
+        const val PRIVATE_FOLDER_NAME = "Privadas"
+
+        fun isPrivateFolderName(id: String?, name: String?): Boolean =
+            id == PRIVATE_FOLDER_ID || name?.trim().equals(PRIVATE_FOLDER_NAME, ignoreCase = true)
+
+        fun isPrivateFolder(folder: NoteFolder?): Boolean =
+            folder != null && isPrivateFolderName(folder.id, folder.name)
 
         fun daysRemainingInTrash(trashedAt: Long?, nowMillis: Long = System.currentTimeMillis()): Int {
             if (trashedAt == null) return TRASH_RETENTION_DAYS.toInt()
@@ -336,6 +344,22 @@ class NotesRepository(
             expired.size
         }
 
+    suspend fun ensureDefaultPrivateFolder(): NoteFolder = withContext(Dispatchers.IO) {
+        val existing = dao.getAllFoldersSnapshot()
+            .firstOrNull { it.id == PRIVATE_FOLDER_ID || it.name.trim().equals(PRIVATE_FOLDER_NAME, ignoreCase = true) }
+        if (existing != null) return@withContext existing.toModel()
+        val now = System.currentTimeMillis()
+        val entity = NoteFolderEntity(
+            id = PRIVATE_FOLDER_ID,
+            name = PRIVATE_FOLDER_NAME,
+            manualOrder = -1,
+            createdAt = now,
+            updatedAt = now
+        )
+        dao.upsertFolder(entity)
+        entity.toModel()
+    }
+
     suspend fun createFolder(rawName: String): NoteFolder = withContext(Dispatchers.IO) {
         val clean = rawName.trim()
         require(clean.isNotEmpty()) { "El nombre de la carpeta no puede estar vacío." }
@@ -357,6 +381,10 @@ class NotesRepository(
     }
 
     suspend fun renameFolder(folderId: String, rawNewName: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val currentFolder = dao.getAllFoldersSnapshot().firstOrNull { it.id == folderId }
+        if (currentFolder != null && isPrivateFolderName(currentFolder.id, currentFolder.name)) {
+            return@withContext Result.failure(IllegalArgumentException("La carpeta «Privadas» está protegida y no se puede renombrar."))
+        }
         val clean = rawNewName.trim()
         if (clean.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("El nombre de la carpeta no puede estar vacío."))
@@ -378,6 +406,10 @@ class NotesRepository(
      * si es false, se eliminan también las notas que contenía.
      */
     suspend fun deleteFolder(folderId: String, moveNotesToRoot: Boolean = true) = withContext(Dispatchers.IO) {
+        val currentFolder = dao.getAllFoldersSnapshot().firstOrNull { it.id == folderId }
+        if (currentFolder != null && isPrivateFolderName(currentFolder.id, currentFolder.name)) {
+            return@withContext
+        }
         val now = System.currentTimeMillis()
         if (moveNotesToRoot) {
             dao.detachFolderFromNotes(folderId, now)

@@ -242,6 +242,58 @@ private fun launchBiometricPromptApi28(
     return cancel
 }
 
+internal fun launchSystemBiometricPrompt(
+    context: Context,
+    title: String,
+    subtitle: String,
+    negativeLabel: String = "Usar PIN",
+    onSuccess: () -> Unit,
+    onUsePin: () -> Unit,
+    onError: (String) -> Unit = {}
+): CancellationSignal? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+        onUsePin()
+        return null
+    }
+    return runCatching {
+        val cancel = CancellationSignal()
+        val executor = ContextCompat.getMainExecutor(context)
+        val prompt = BiometricPrompt.Builder(context)
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setNegativeButton(negativeLabel, executor) { _, _ -> onUsePin() }
+            .build()
+
+        prompt.authenticate(
+            cancel,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                    onSuccess()
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    when (errorCode) {
+                        BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED,
+                        BiometricPrompt.BIOMETRIC_ERROR_CANCELED -> Unit
+                        BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS,
+                        BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT,
+                        BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE -> onUsePin()
+                        else -> {
+                            onError(errString?.toString().orEmpty())
+                            onUsePin()
+                        }
+                    }
+                }
+            }
+        )
+        cancel
+    }.getOrElse {
+        onUsePin()
+        null
+    }
+}
+
 @Composable
 fun AppLockScreen(
     useBiometric: Boolean,

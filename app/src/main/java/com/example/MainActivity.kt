@@ -47,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -185,6 +186,18 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
     var sendNoteDialogTarget by remember { mutableStateOf<com.example.model.notes.NoteModel?>(null) }
     val activeNote by viewModel.activeNote.collectAsStateWithLifecycle()
     val recentDocuments by viewModel.recentDocuments.collectAsStateWithLifecycle()
+    val isPrivateUnlocked by viewModel.isPrivateFolderUnlocked.collectAsStateWithLifecycle()
+
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                viewModel.lockPrivateFolder()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val noteCanUndo by viewModel.noteCanUndo.collectAsStateWithLifecycle()
     val noteCanRedo by viewModel.noteCanRedo.collectAsStateWithLifecycle()
     val playingAudioId by viewModel.noteAudioController.playingAttachmentId.collectAsStateWithLifecycle()
@@ -597,7 +610,12 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onExportNotesBackup = launchExportNotesBackup,
                     onImportNotesBackup = launchImportNotesBackup,
                     recentDocuments = recentDocuments,
-                    onSelectRecent = viewModel::switchToRecentDocument
+                    onSelectRecent = viewModel::switchToRecentDocument,
+                    hasPrivatePin = browserState.settings.privateNotesPinHash.isNotBlank(),
+                    isPrivateUnlocked = isPrivateUnlocked,
+                    onSetupPrivatePinAndUnlock = viewModel::configurePrivateNotesPinAndUnlock,
+                    onVerifyPrivatePinAndUnlock = viewModel::unlockPrivateFolderWithPin,
+                    onUnlockPrivateBiometric = viewModel::unlockPrivateFolderByBiometric
                 )
             }
 

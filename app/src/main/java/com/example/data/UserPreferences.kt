@@ -59,7 +59,8 @@ data class UserSettings(
     val dismissedNoteLocationIds: Set<String> = emptySet(),
     val defaultNotesFolderUri: String? = null,
     val defaultNotesFolderName: String? = null,
-    val recentDocuments: List<RecentDocumentEntry> = emptyList()
+    val recentDocuments: List<RecentDocumentEntry> = emptyList(),
+    val privateNotesPinHash: String = ""
 ) {
     val isGridView: Boolean
         get() = viewMode == DocumentViewMode.GRID
@@ -84,6 +85,7 @@ class UserPreferencesRepository(private val context: Context) {
         val DEFAULT_NOTES_FOLDER_URI = stringPreferencesKey("default_notes_folder_uri")
         val DEFAULT_NOTES_FOLDER_NAME = stringPreferencesKey("default_notes_folder_name")
         val RECENT_DOCUMENTS_JSON = stringPreferencesKey("recent_documents_json")
+        val PRIVATE_NOTES_PIN_HASH = stringPreferencesKey("private_notes_pin_hash")
     }
 
     val settings: Flow<UserSettings> = context.nexoDeskDataStore.data.map { prefs ->
@@ -112,7 +114,8 @@ class UserPreferencesRepository(private val context: Context) {
             dismissedNoteLocationIds = decodeStringList(prefs[Keys.DISMISSED_NOTE_LOC_IDS_JSON]).toSet(),
             defaultNotesFolderUri = prefs[Keys.DEFAULT_NOTES_FOLDER_URI]?.takeIf { it.isNotBlank() },
             defaultNotesFolderName = prefs[Keys.DEFAULT_NOTES_FOLDER_NAME]?.takeIf { it.isNotBlank() },
-            recentDocuments = decodeRecentDocuments(prefs[Keys.RECENT_DOCUMENTS_JSON])
+            recentDocuments = decodeRecentDocuments(prefs[Keys.RECENT_DOCUMENTS_JSON]),
+            privateNotesPinHash = prefs[Keys.PRIVATE_NOTES_PIN_HASH] ?: ""
         )
     }
 
@@ -176,6 +179,14 @@ class UserPreferencesRepository(private val context: Context) {
             current.removeAll { it.id == entry.id && it.kind == entry.kind }
             current.add(0, entry)
             prefs[Keys.RECENT_DOCUMENTS_JSON] = encodeRecentDocuments(current.take(MAX_RECENT_DOCUMENTS))
+        }
+    }
+
+    suspend fun setPrivateNotesPin(pin: String) {
+        val clean = pin.trim()
+        require(clean.length >= 4) { "El PIN debe tener al menos 4 dígitos." }
+        context.nexoDeskDataStore.edit { prefs ->
+            prefs[Keys.PRIVATE_NOTES_PIN_HASH] = hashPin(clean)
         }
     }
 

@@ -233,11 +233,16 @@ internal object DocumentBrowserListRules {
             isGridView = false // devolvemos todos los únicos antes del límite 10 para respetar anclados
         )
         val folderNames = folders.associate { it.id to it.name }
+        val privateFolderIds = folders
+            .filter { com.example.data.notes.NotesRepository.isPrivateFolder(it) }
+            .map { it.id }
+            .toSet()
         val labelNames = labels.associate { it.id to it.name }
         val foldedQuery = com.example.model.notes.NotesFilterRules.foldForSearch(query.trim())
 
         val visibleNotes = allNotes.filter { note ->
             if (note.isTrashed || note.isArchived || note.hiddenFromPreview) return@filter false
+            if (note.folderId != null && note.folderId in privateFolderIds) return@filter false
             if (note.isCompletelyEmpty()) return@filter false
             if (foldedQuery.isEmpty()) return@filter true
             val fName = note.folderId?.let { folderNames[it] }.orEmpty()
@@ -617,17 +622,39 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
     private val _pendingEncryptedImport = MutableStateFlow<Pair<android.net.Uri, Boolean>?>(null)
     val pendingEncryptedImport: StateFlow<Pair<android.net.Uri, Boolean>?> = _pendingEncryptedImport.asStateFlow()
 
+    private val _isPrivateFolderUnlocked = MutableStateFlow(false)
+    val isPrivateFolderUnlocked: StateFlow<Boolean> = _isPrivateFolderUnlocked.asStateFlow()
+
     val notesUiState: StateFlow<NotesUiState> = combine(
         notesDbSnapshotFlow,
         notesFilterSnapshotFlow,
         settingsFlow,
-        _contextMenuFolderId
-    ) { (allNotes, allFolders, allLabels), filters, settings, ctxFolderId ->
+        _contextMenuFolderId,
+        _isPrivateFolderUnlocked
+    ) { arr ->
+        @Suppress("UNCHECKED_CAST")
+        val dbTuple = arr[0] as Triple<List<com.example.model.notes.NoteModel>, List<com.example.model.notes.NoteFolder>, List<com.example.model.notes.NoteLabel>>
+        val (allNotes, allFolders, allLabels) = dbTuple
+        val filters = arr[1] as NotesFilterSnapshot
+        val settings = arr[2] as UserSettings
+        val ctxFolderId = arr[3] as String?
+        val privateUnlocked = arr[4] as Boolean
+
         val validFolderId = filters.folderId?.takeIf { fid -> allFolders.any { it.id == fid } }
         val validLabelId = filters.labelId?.takeIf { lid -> allLabels.any { it.id == lid } }
+        val privateFolderIds = allFolders
+            .filter { com.example.data.notes.NotesRepository.isPrivateFolder(it) }
+            .map { it.id }
+            .toSet()
+        val viewingUnlockedPrivate = validFolderId != null && validFolderId in privateFolderIds && privateUnlocked
+        val scopedNotes = if (viewingUnlockedPrivate) {
+            allNotes
+        } else {
+            allNotes.filterNot { it.folderId != null && it.folderId in privateFolderIds }
+        }
 
         val visible = NotesFilterRules.computeVisibleNotes(
-            allNotes = allNotes,
+            allNotes = scopedNotes,
             folders = allFolders,
             labels = allLabels,
             section = filters.section,
@@ -656,9 +683,9 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
             searchQuery = filters.query,
             sortOrder = filters.sortOrder,
             viewMode = settings.noteViewMode,
-            archivedCount = allNotes.count { !it.isTrashed && it.isArchived },
-            trashedCount = allNotes.count { it.isTrashed },
-            unlocatedCount = allNotes.count { !it.isTrashed && !it.isArchived && it.isUnlocated && it.folderId == null }
+            archivedCount = scopedNotes.count { !it.isTrashed && it.isArchived },
+            trashedCount = scopedNotes.count { it.isTrashed },
+            unlocatedCount = scopedNotes.count { !it.isTrashed && !it.isArchived && it.isUnlocated && it.folderId == null }
         )
     }.stateIn(
         scope = viewModelScope,
@@ -671,7 +698,10 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
             repository.ensureStarterDocuments(settingsFlow.value.authorName)
         }
         viewModelScope.launch {
-            runCatching { notesRepository.purgeExpiredTrash() }
+            runCatching {
+                notesRepository.ensureDefaultPrivateFolder()
+                notesRepository.purgeExpiredTrash()
+            }
         }
         viewModelScope.launch {
             _writerDoc.collectLatest { doc ->
@@ -922,6 +952,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
             if (_hasUnsavedChanges.value && settingsFlow.value.autoSaveEnabled) {
                 saveActiveDocument(silent = true)
             }
+            lockPrivateFolder()
             _openRibbonMenuIndex.value = null
             _activeScreen.value = ActiveScreen.Browser
             _writerDoc.value = null
@@ -1999,13 +2030,19 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
     fun navigateToNotes() {
         _openRibbonMenuIndex.value = null
         viewModelScope.launch {
-            runCatching { notesRepository.purgeExpiredTrash() }
+            runCatching {
+                notesRepository.ensureDefaultPrivateFolder()
+                notesRepository.purgeExpiredTrash()
+            }
         }
         _activeScreen.value = ActiveScreen.Notes
     }
 
     fun setNoteSection(section: NoteSection) {
         _noteSection.value = section
+        if (section != NoteSection.ACTIVE) {
+            lockPrivateFolder()
+        }
     }
 
     fun setNoteFolderFilter(folderId: String?) {
@@ -2013,6 +2050,48 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         if (folderId != null) {
             _noteSection.value = NoteSection.ACTIVE
             _noteOnlyUnlocated.value = false
+        } else {
+            _isPrivateFolderUnlocked.value = false
+        }
+    }
+
+    fun configurePrivateNotesPinAndUnlock(pin: String) {
+        viewModelScope.launch {
+            runCatching {
+                preferences.setPrivateNotesPin(pin)
+                _isPrivateFolderUnlocked.value = true
+                _noteFolderId.value = com.example.data.notes.NotesRepository.PRIVATE_FOLDER_ID
+                _noteSection.value = NoteSection.ACTIVE
+                _noteOnlyUnlocated.value = false
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "No se pudo guardar el PIN"
+            }
+        }
+    }
+
+    fun unlockPrivateFolderWithPin(pin: String): Boolean {
+        val ok = UserPreferencesRepository.verifyPin(pin, settingsFlow.value.privateNotesPinHash)
+        if (ok) {
+            _isPrivateFolderUnlocked.value = true
+            _noteFolderId.value = com.example.data.notes.NotesRepository.PRIVATE_FOLDER_ID
+            _noteSection.value = NoteSection.ACTIVE
+            _noteOnlyUnlocated.value = false
+        }
+        return ok
+    }
+
+    fun unlockPrivateFolderByBiometric() {
+        _isPrivateFolderUnlocked.value = true
+        _noteFolderId.value = com.example.data.notes.NotesRepository.PRIVATE_FOLDER_ID
+        _noteSection.value = NoteSection.ACTIVE
+        _noteOnlyUnlocated.value = false
+    }
+
+    fun lockPrivateFolder() {
+        _isPrivateFolderUnlocked.value = false
+        val currentId = _noteFolderId.value
+        if (currentId == com.example.data.notes.NotesRepository.PRIVATE_FOLDER_ID) {
+            _noteFolderId.value = null
         }
     }
 

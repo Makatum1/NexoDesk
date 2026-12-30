@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Palette
@@ -179,7 +180,12 @@ fun NotesScreen(
     onExportNotesBackup: () -> Unit = {},
     onImportNotesBackup: () -> Unit = {},
     recentDocuments: List<com.example.data.RecentDocumentEntry> = emptyList(),
-    onSelectRecent: (com.example.data.RecentDocumentEntry) -> Unit = {}
+    onSelectRecent: (com.example.data.RecentDocumentEntry) -> Unit = {},
+    hasPrivatePin: Boolean = false,
+    isPrivateUnlocked: Boolean = false,
+    onSetupPrivatePinAndUnlock: (String) -> Unit = {},
+    onVerifyPrivatePinAndUnlock: (String) -> Boolean = { false },
+    onUnlockPrivateBiometric: () -> Unit = {}
 ) {
     var selectedIds by remember(uiState.section) { mutableStateOf<Set<String>>(emptySet()) }
     BackHandler(enabled = selectedIds.isNotEmpty()) { selectedIds = emptySet() }
@@ -188,7 +194,27 @@ fun NotesScreen(
     }
     BackHandler(enabled = selectedIds.isEmpty() && uiState.selectedFolderId == null, onBack = onBack)
 
+    val context = androidx.compose.ui.platform.LocalContext.current
     val haptic = LocalHapticFeedback.current
+    var showPrivatePinSetupDialog by remember { mutableStateOf(false) }
+    var showPrivatePinUnlockDialog by remember { mutableStateOf(false) }
+
+    val openFolderWithAuth: (NoteFolder) -> Unit = { folder ->
+        if (!com.example.data.notes.NotesRepository.isPrivateFolder(folder) || isPrivateUnlocked) {
+            onFolderFilterChange(folder.id)
+        } else if (!hasPrivatePin) {
+            showPrivatePinSetupDialog = true
+        } else {
+            com.example.ui.components.launchSystemBiometricPrompt(
+                context = context,
+                title = "Carpeta «Privadas»",
+                subtitle = "Usa tu cara o huella para acceder",
+                negativeLabel = "Usar PIN",
+                onSuccess = onUnlockPrivateBiometric,
+                onUsePin = { showPrivatePinUnlockDialog = true }
+            )
+        }
+    }
 
     var showSearchBar by remember { mutableStateOf(false) }
     var showFoldersDialog by remember { mutableStateOf(false) }
@@ -1077,7 +1103,7 @@ fun NotesScreen(
                                         folderNoteCounts = uiState.folderNoteCounts,
                                         hoveredFolderId = hoveredFolderId,
                                         onFolderBoundsChanged = { id, rect -> folderChipBounds[id] = rect },
-                                        onOpenFolder = { folder -> onFolderFilterChange(folder.id) },
+                                        onOpenFolder = openFolderWithAuth,
                                         onLongPressFolder = openFolderSheet
                                     )
                                 }
@@ -1128,7 +1154,7 @@ fun NotesScreen(
                                         noteCount = uiState.folderNoteCounts[folder.id] ?: 0,
                                         isDropHover = hoveredFolderId == folder.id,
                                         onBoundsChanged = { rect -> folderChipBounds[folder.id] = rect },
-                                        onClick = { onFolderFilterChange(folder.id) },
+                                        onClick = { openFolderWithAuth(folder) },
                                         onLongClick = {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             openFolderSheet(folder)
@@ -1253,7 +1279,7 @@ fun NotesScreen(
                         .clip(RoundedCornerShape(10.dp))
                         .clickable {
                             closeFolderSheet()
-                            onFolderFilterChange(ctxFolder.id)
+                            openFolderWithAuth(ctxFolder)
                         }
                         .padding(horizontal = 10.dp, vertical = 12.dp)
                         .testTag("folder_ctx_open")
@@ -1261,37 +1287,54 @@ fun NotesScreen(
                     Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = NexoOrange)
                     Text("Abrir carpeta", style = MaterialTheme.typography.bodyLarge)
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            closeFolderSheet()
-                            folderRenameTarget = ctxFolder
-                        }
-                        .padding(horizontal = 10.dp, vertical = 12.dp)
-                        .testTag("folder_ctx_rename")
-                ) {
-                    Icon(Icons.Filled.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
-                    Text("Renombrar", style = MaterialTheme.typography.bodyLarge)
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            closeFolderSheet()
-                            folderDeleteTarget = ctxFolder
-                        }
-                        .padding(horizontal = 10.dp, vertical = 12.dp)
-                        .testTag("folder_ctx_delete")
-                ) {
-                    Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                    Text("Eliminar", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
+                if (com.example.data.notes.NotesRepository.isPrivateFolder(ctxFolder)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 12.dp)
+                    ) {
+                        Icon(Icons.Filled.Lock, contentDescription = null, tint = NexoOrange)
+                        Text(
+                            "Carpeta protegida (no se puede renombrar ni borrar)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                closeFolderSheet()
+                                folderRenameTarget = ctxFolder
+                            }
+                            .padding(horizontal = 10.dp, vertical = 12.dp)
+                            .testTag("folder_ctx_rename")
+                    ) {
+                        Icon(Icons.Filled.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
+                        Text("Renombrar", style = MaterialTheme.typography.bodyLarge)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                closeFolderSheet()
+                                folderDeleteTarget = ctxFolder
+                            }
+                            .padding(horizontal = 10.dp, vertical = 12.dp)
+                            .testTag("folder_ctx_delete")
+                    ) {
+                        Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                        Text("Eliminar", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
             }
@@ -1334,6 +1377,131 @@ fun NotesScreen(
             onCreateLabel = onCreateLabel,
             onRenameLabel = onRenameLabel,
             onDeleteLabel = onDeleteLabel
+        )
+    }
+
+    if (showPrivatePinSetupDialog) {
+        var pin1 by remember { mutableStateOf("") }
+        var pin2 by remember { mutableStateOf("") }
+        var setupError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showPrivatePinSetupDialog = false },
+            title = { Text("Crear PIN para «Privadas»") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Configura un PIN propio (mínimo 4 dígitos). La próxima vez podrás entrar con cara, huella o este PIN.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = pin1,
+                        onValueChange = {
+                            if (it.length <= 8 && it.all(Char::isDigit)) {
+                                pin1 = it
+                                setupError = null
+                            }
+                        },
+                        label = { Text("Nuevo PIN") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("private_pin_setup_1")
+                    )
+                    OutlinedTextField(
+                        value = pin2,
+                        onValueChange = {
+                            if (it.length <= 8 && it.all(Char::isDigit)) {
+                                pin2 = it
+                                setupError = null
+                            }
+                        },
+                        label = { Text("Repetir PIN") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("private_pin_setup_2")
+                    )
+                    setupError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        when {
+                            pin1.length < 4 -> setupError = "El PIN debe tener al menos 4 dígitos."
+                            pin1 != pin2 -> setupError = "Los PIN no coinciden."
+                            else -> {
+                                showPrivatePinSetupDialog = false
+                                onSetupPrivatePinAndUnlock(pin1)
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = NexoOrange)
+                ) {
+                    Text("Guardar y entrar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPrivatePinSetupDialog = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (showPrivatePinUnlockDialog) {
+        var pinInput by remember { mutableStateOf("") }
+        var pinError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showPrivatePinUnlockDialog = false },
+            title = { Text("Desbloquear «Privadas»") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = {
+                            if (it.length <= 8 && it.all(Char::isDigit)) {
+                                pinInput = it
+                                pinError = null
+                            }
+                        },
+                        label = { Text("PIN de «Privadas»") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("private_pin_unlock_input")
+                    )
+                    pinError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton(
+                        onClick = {
+                            showPrivatePinUnlockDialog = false
+                            com.example.ui.components.launchSystemBiometricPrompt(
+                                context = context,
+                                title = "Carpeta «Privadas»",
+                                subtitle = "Usa tu cara o huella para acceder",
+                                negativeLabel = "Usar PIN",
+                                onSuccess = onUnlockPrivateBiometric,
+                                onUsePin = { showPrivatePinUnlockDialog = true }
+                            )
+                        }
+                    ) {
+                        Text("Usar cara o huella")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (onVerifyPrivatePinAndUnlock(pinInput)) {
+                            showPrivatePinUnlockDialog = false
+                        } else {
+                            pinError = "PIN incorrecto."
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = NexoOrange)
+                ) {
+                    Text("Desbloquear")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPrivatePinUnlockDialog = false }) { Text("Cancelar") }
+            }
         )
     }
 
@@ -1941,18 +2109,27 @@ private fun ManageNoteFoldersDialog(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            IconButton(onClick = {
-                                renamingFolder = folder
-                                renameText = folder.name
-                            }) {
-                                Icon(Icons.Filled.Edit, contentDescription = "Renombrar carpeta")
-                            }
-                            IconButton(onClick = { deletingFolder = folder }) {
+                            if (com.example.data.notes.NotesRepository.isPrivateFolder(folder)) {
                                 Icon(
-                                    Icons.Filled.Delete,
-                                    contentDescription = "Borrar carpeta",
-                                    tint = MaterialTheme.colorScheme.error
+                                    Icons.Filled.Lock,
+                                    contentDescription = "Carpeta protegida",
+                                    tint = NexoOrange,
+                                    modifier = Modifier.padding(8.dp).size(18.dp)
                                 )
+                            } else {
+                                IconButton(onClick = {
+                                    renamingFolder = folder
+                                    renameText = folder.name
+                                }) {
+                                    Icon(Icons.Filled.Edit, contentDescription = "Renombrar carpeta")
+                                }
+                                IconButton(onClick = { deletingFolder = folder }) {
+                                    Icon(
+                                        Icons.Filled.Delete,
+                                        contentDescription = "Borrar carpeta",
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
                             }
                         }
                     }
@@ -2225,12 +2402,24 @@ private fun WindowsFolderGridItem(
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 10.dp)
         ) {
-            Icon(
-                imageVector = Icons.Filled.Folder,
-                contentDescription = folder.name,
-                tint = Color(0xFFF59E0B),
-                modifier = Modifier.size(64.dp)
-            )
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Filled.Folder,
+                    contentDescription = folder.name,
+                    tint = Color(0xFFF59E0B),
+                    modifier = Modifier.size(64.dp)
+                )
+                if (com.example.data.notes.NotesRepository.isPrivateFolder(folder)) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = "Protegida",
+                        tint = NexoOrange,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(22.dp)
+                    )
+                }
+            }
             Spacer(Modifier.height(4.dp))
             Text(
                 text = folder.name,
@@ -2288,12 +2477,24 @@ private fun WindowsFolderListRow(
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
-            Icon(
-                imageVector = Icons.Filled.Folder,
-                contentDescription = folder.name,
-                tint = Color(0xFFF59E0B),
-                modifier = Modifier.size(44.dp)
-            )
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Filled.Folder,
+                    contentDescription = folder.name,
+                    tint = Color(0xFFF59E0B),
+                    modifier = Modifier.size(44.dp)
+                )
+                if (com.example.data.notes.NotesRepository.isPrivateFolder(folder)) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = "Protegida",
+                        tint = NexoOrange,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(16.dp)
+                    )
+                }
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = folder.name,
