@@ -241,7 +241,9 @@ fun PdfViewerScreen(
     onOpenFromDevice: () -> Unit,
     onImportPdfFromDevice: (onImported: (DocumentEntity) -> Unit) -> Unit,
     onRename: (String) -> Unit,
-    onToggleTheme: () -> Unit,
+    onToggleTheme: () -> Unit = {},
+    recentDocuments: List<com.example.data.RecentDocumentEntry> = emptyList(),
+    onSelectRecent: (com.example.data.RecentDocumentEntry) -> Unit = {},
     onExportToDocx: () -> Unit,
     onRetryExportToDocx: () -> Unit,
     onDismissConversionError: () -> Unit,
@@ -729,11 +731,15 @@ fun PdfViewerScreen(
                         }
                     }
 
-                    OfficeToolbarButton(
-                        icon = if (isDarkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
-                        contentDescription = "Cambiar tema",
+                    com.example.ui.components.RecentDocumentsActionButton(
+                        recentDocuments = recentDocuments,
+                        currentItemId = entity.id.toString(),
+                        currentItemKind = com.example.data.RecentItemKind.DOCUMENT,
                         accentColor = PdfRed,
-                        onClick = onToggleTheme
+                        iconTint = PdfRed,
+                        compactSize = true,
+                        testTag = "pdf_recent_documents_button",
+                        onSelectRecent = onSelectRecent
                     )
 
                     // Menú de tres puntos con Exportar a DOCX, Guardar como, Compartir, Renombrar

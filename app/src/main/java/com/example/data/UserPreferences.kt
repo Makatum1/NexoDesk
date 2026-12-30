@@ -28,6 +28,21 @@ enum class DocumentViewMode {
     GRID
 }
 
+enum class RecentItemKind {
+    DOCUMENT,
+    NOTE
+}
+
+data class RecentDocumentEntry(
+    val id: String,
+    val kind: RecentItemKind,
+    val title: String,
+    val moduleName: String? = null,
+    val formatExtension: String? = null,
+    val folderId: String? = null,
+    val openedAt: Long = System.currentTimeMillis()
+)
+
 data class UserSettings(
     val themeMode: AppThemeMode = AppThemeMode.LIGHT,
     val preferOdfFormat: Boolean = false,
@@ -43,7 +58,8 @@ data class UserSettings(
     val useBiometricUnlock: Boolean = true,
     val dismissedNoteLocationIds: Set<String> = emptySet(),
     val defaultNotesFolderUri: String? = null,
-    val defaultNotesFolderName: String? = null
+    val defaultNotesFolderName: String? = null,
+    val recentDocuments: List<RecentDocumentEntry> = emptyList()
 ) {
     val isGridView: Boolean
         get() = viewMode == DocumentViewMode.GRID
@@ -67,6 +83,7 @@ class UserPreferencesRepository(private val context: Context) {
         val DISMISSED_NOTE_LOC_IDS_JSON = stringPreferencesKey("dismissed_note_loc_ids_json")
         val DEFAULT_NOTES_FOLDER_URI = stringPreferencesKey("default_notes_folder_uri")
         val DEFAULT_NOTES_FOLDER_NAME = stringPreferencesKey("default_notes_folder_name")
+        val RECENT_DOCUMENTS_JSON = stringPreferencesKey("recent_documents_json")
     }
 
     val settings: Flow<UserSettings> = context.nexoDeskDataStore.data.map { prefs ->
@@ -94,7 +111,8 @@ class UserPreferencesRepository(private val context: Context) {
             useBiometricUnlock = prefs[Keys.USE_BIOMETRIC_UNLOCK] ?: true,
             dismissedNoteLocationIds = decodeStringList(prefs[Keys.DISMISSED_NOTE_LOC_IDS_JSON]).toSet(),
             defaultNotesFolderUri = prefs[Keys.DEFAULT_NOTES_FOLDER_URI]?.takeIf { it.isNotBlank() },
-            defaultNotesFolderName = prefs[Keys.DEFAULT_NOTES_FOLDER_NAME]?.takeIf { it.isNotBlank() }
+            defaultNotesFolderName = prefs[Keys.DEFAULT_NOTES_FOLDER_NAME]?.takeIf { it.isNotBlank() },
+            recentDocuments = decodeRecentDocuments(prefs[Keys.RECENT_DOCUMENTS_JSON])
         )
     }
 
@@ -149,6 +167,23 @@ class UserPreferencesRepository(private val context: Context) {
                 prefs[Keys.DEFAULT_NOTES_FOLDER_URI] = uri
                 prefs[Keys.DEFAULT_NOTES_FOLDER_NAME] = name?.takeIf { it.isNotBlank() } ?: "Carpeta seleccionada"
             }
+        }
+    }
+
+    suspend fun recordRecentDocument(entry: RecentDocumentEntry) {
+        context.nexoDeskDataStore.edit { prefs ->
+            val current = decodeRecentDocuments(prefs[Keys.RECENT_DOCUMENTS_JSON]).toMutableList()
+            current.removeAll { it.id == entry.id && it.kind == entry.kind }
+            current.add(0, entry)
+            prefs[Keys.RECENT_DOCUMENTS_JSON] = encodeRecentDocuments(current.take(MAX_RECENT_DOCUMENTS))
+        }
+    }
+
+    suspend fun removeRecentDocument(id: String, kind: RecentItemKind) {
+        context.nexoDeskDataStore.edit { prefs ->
+            val current = decodeRecentDocuments(prefs[Keys.RECENT_DOCUMENTS_JSON])
+                .filterNot { it.id == id && it.kind == kind }
+            prefs[Keys.RECENT_DOCUMENTS_JSON] = encodeRecentDocuments(current)
         }
     }
 
@@ -279,6 +314,51 @@ class UserPreferencesRepository(private val context: Context) {
                     }
                 }
                 out
+            }.getOrDefault(emptyList())
+        }
+
+        private const val MAX_RECENT_DOCUMENTS = 3
+
+        private fun encodeRecentDocuments(items: List<RecentDocumentEntry>): String {
+            val arr = JSONArray()
+            items.take(MAX_RECENT_DOCUMENTS).forEach { item ->
+                arr.put(
+                    JSONObject()
+                        .put("id", item.id)
+                        .put("kind", item.kind.name)
+                        .put("title", item.title)
+                        .put("moduleName", item.moduleName ?: "")
+                        .put("formatExtension", item.formatExtension ?: "")
+                        .put("folderId", item.folderId ?: "")
+                        .put("openedAt", item.openedAt)
+                )
+            }
+            return arr.toString()
+        }
+
+        private fun decodeRecentDocuments(raw: String?): List<RecentDocumentEntry> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                val out = mutableListOf<RecentDocumentEntry>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    val kind = runCatching { RecentItemKind.valueOf(obj.optString("kind")) }
+                        .getOrNull() ?: continue
+                    out.add(
+                        RecentDocumentEntry(
+                            id = id,
+                            kind = kind,
+                            title = obj.optString("title", "Sin título").ifBlank { "Sin título" },
+                            moduleName = obj.optString("moduleName", "").takeIf { it.isNotBlank() },
+                            formatExtension = obj.optString("formatExtension", "").takeIf { it.isNotBlank() },
+                            folderId = obj.optString("folderId", "").takeIf { it.isNotBlank() },
+                            openedAt = obj.optLong("openedAt", 0L)
+                        )
+                    )
+                }
+                out.take(MAX_RECENT_DOCUMENTS)
             }.getOrDefault(emptyList())
         }
     }

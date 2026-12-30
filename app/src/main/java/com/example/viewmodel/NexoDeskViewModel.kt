@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.first
 import com.example.data.DocumentEntity
 import com.example.data.DocumentRepository
 import com.example.data.NexoDeskDatabase
+import com.example.data.RecentDocumentEntry
+import com.example.data.RecentItemKind
 import com.example.data.SavedSignature
 import com.example.data.UserPreferencesRepository
 import com.example.data.UserSettings
@@ -456,6 +458,23 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = UserSettings()
+    )
+
+    val recentDocuments: StateFlow<List<RecentDocumentEntry>> = combine(
+        settingsFlow,
+        notesRepository.foldersFlow
+    ) { settings, folders ->
+        val privateFolderIds = folders
+            .filter { it.name.trim().equals("Privadas", ignoreCase = true) }
+            .map { it.id }
+            .toSet()
+        settings.recentDocuments.filterNot { entry ->
+            entry.kind == RecentItemKind.NOTE && entry.folderId != null && entry.folderId in privateFolderIds
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
     )
 
     val allPdfDocuments: StateFlow<List<DocumentEntity>> = combine(
@@ -1391,6 +1410,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
             runCatching {
                 repository.markDocumentOpened(entity.id)
                 val openedEntity = entity.copy(lastOpenedAt = System.currentTimeMillis())
+                recordOpenedDocument(openedEntity)
                 if (openedEntity.format == DocumentFormat.PDF) {
                     _activeScreen.value = ActiveScreen.PdfViewer(openedEntity)
                 } else {
@@ -1528,67 +1548,202 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
 
     fun saveActiveDocument(silent: Boolean = false) {
         viewModelScope.launch {
-            runCatching {
-                val preferOdf = settingsFlow.value.preferOdfFormat
-                var upgradedFromExt: String? = null
-                var upgradedToExt: String? = null
-                when (val screen = _activeScreen.value) {
-                    is ActiveScreen.WriterEditor -> {
-                        val doc = _writerDoc.value ?: return@launch
-                        val targetFmt = if (screen.entity.format.supportsDirectWrite) {
-                            screen.entity.format
-                        } else {
-                            upgradedFromExt = screen.entity.formatExtension
-                            DocumentFormat.defaultFormatFor(OfficeModule.WRITER, preferOdf).also {
-                                upgradedToExt = it.extension
-                            }
-                        }
-                        val updated = repository.saveWriterDocument(screen.entity, doc.copy(format = targetFmt), targetFmt)
-                        _writerDoc.value = doc.copy(format = targetFmt)
-                        _activeScreen.value = ActiveScreen.WriterEditor(updated)
-                    }
-                    is ActiveScreen.CalcEditor -> {
-                        val wb = _calcWorkbook.value ?: return@launch
-                        val targetFmt = if (screen.entity.format.supportsDirectWrite) {
-                            screen.entity.format
-                        } else {
-                            upgradedFromExt = screen.entity.formatExtension
-                            DocumentFormat.defaultFormatFor(OfficeModule.CALC, preferOdf).also {
-                                upgradedToExt = it.extension
-                            }
-                        }
-                        val updated = repository.saveCalcWorkbook(screen.entity, wb.copy(format = targetFmt), targetFmt)
-                        _calcWorkbook.value = wb.copy(format = targetFmt)
-                        _activeScreen.value = ActiveScreen.CalcEditor(updated)
-                    }
-                    is ActiveScreen.ImpressEditor -> {
-                        val pres = _impressPresentation.value ?: return@launch
-                        val targetFmt = if (screen.entity.format.supportsDirectWrite) {
-                            screen.entity.format
-                        } else {
-                            upgradedFromExt = screen.entity.formatExtension
-                            DocumentFormat.defaultFormatFor(OfficeModule.IMPRESS, preferOdf).also {
-                                upgradedToExt = it.extension
-                            }
-                        }
-                        val updated = repository.saveImpressPresentation(screen.entity, pres.copy(format = targetFmt), targetFmt)
-                        _impressPresentation.value = pres.copy(format = targetFmt)
-                        _activeScreen.value = ActiveScreen.ImpressEditor(updated)
-                    }
-                    else -> return@launch
-                }
-                _hasUnsavedChanges.value = false
-                if (!silent) {
-                    val fromExt = upgradedFromExt
-                    val toExt = upgradedToExt
-                    _snackbarMessage.value = if (fromExt != null && toExt != null) {
-                        "Guardado en formato editable .${toExt.uppercase()} (desde .${fromExt.uppercase()})"
+            saveActiveDocumentInternal(silent)
+        }
+    }
+
+    private suspend fun saveActiveDocumentInternal(silent: Boolean = false): Boolean {
+        return runCatching {
+            val preferOdf = settingsFlow.value.preferOdfFormat
+            var upgradedFromExt: String? = null
+            var upgradedToExt: String? = null
+            when (val screen = _activeScreen.value) {
+                is ActiveScreen.WriterEditor -> {
+                    val doc = _writerDoc.value ?: return true
+                    val targetFmt = if (screen.entity.format.supportsDirectWrite) {
+                        screen.entity.format
                     } else {
-                        "Documento guardado correctamente"
+                        upgradedFromExt = screen.entity.formatExtension
+                        DocumentFormat.defaultFormatFor(OfficeModule.WRITER, preferOdf).also {
+                            upgradedToExt = it.extension
+                        }
+                    }
+                    val updated = repository.saveWriterDocument(screen.entity, doc.copy(format = targetFmt), targetFmt)
+                    _writerDoc.value = doc.copy(format = targetFmt)
+                    _activeScreen.value = ActiveScreen.WriterEditor(updated)
+                }
+                is ActiveScreen.CalcEditor -> {
+                    val wb = _calcWorkbook.value ?: return true
+                    val targetFmt = if (screen.entity.format.supportsDirectWrite) {
+                        screen.entity.format
+                    } else {
+                        upgradedFromExt = screen.entity.formatExtension
+                        DocumentFormat.defaultFormatFor(OfficeModule.CALC, preferOdf).also {
+                            upgradedToExt = it.extension
+                        }
+                    }
+                    val updated = repository.saveCalcWorkbook(screen.entity, wb.copy(format = targetFmt), targetFmt)
+                    _calcWorkbook.value = wb.copy(format = targetFmt)
+                    _activeScreen.value = ActiveScreen.CalcEditor(updated)
+                }
+                is ActiveScreen.ImpressEditor -> {
+                    val pres = _impressPresentation.value ?: return true
+                    val targetFmt = if (screen.entity.format.supportsDirectWrite) {
+                        screen.entity.format
+                    } else {
+                        upgradedFromExt = screen.entity.formatExtension
+                        DocumentFormat.defaultFormatFor(OfficeModule.IMPRESS, preferOdf).also {
+                            upgradedToExt = it.extension
+                        }
+                    }
+                    val updated = repository.saveImpressPresentation(screen.entity, pres.copy(format = targetFmt), targetFmt)
+                    _impressPresentation.value = pres.copy(format = targetFmt)
+                    _activeScreen.value = ActiveScreen.ImpressEditor(updated)
+                }
+                else -> return true
+            }
+            _hasUnsavedChanges.value = false
+            if (!silent) {
+                val fromExt = upgradedFromExt
+                val toExt = upgradedToExt
+                _snackbarMessage.value = if (fromExt != null && toExt != null) {
+                    "Guardado en formato editable .${toExt.uppercase()} (desde .${fromExt.uppercase()})"
+                } else {
+                    "Documento guardado correctamente"
+                }
+            }
+            true
+        }.getOrElse {
+            _snackbarMessage.value = "Error al guardar: ${it.localizedMessage}"
+            false
+        }
+    }
+
+    private suspend fun recordOpenedDocument(entity: DocumentEntity) {
+        if (entity.isTrashed) return
+        preferences.recordRecentDocument(
+            RecentDocumentEntry(
+                id = entity.id.toString(),
+                kind = RecentItemKind.DOCUMENT,
+                title = entity.title.ifBlank { "Documento sin título" },
+                moduleName = entity.module.name,
+                formatExtension = entity.formatExtension,
+                openedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    private suspend fun recordOpenedNote(note: com.example.model.notes.NoteModel) {
+        if (note.isTrashed || note.isCompletelyEmpty()) return
+        val folderName = note.folderId?.let { fid ->
+            notesRepository.getAllFoldersSnapshot().firstOrNull { it.id == fid }?.name
+        }
+        if (folderName?.trim().equals("Privadas", ignoreCase = true)) return
+        preferences.recordRecentDocument(
+            RecentDocumentEntry(
+                id = note.id,
+                kind = RecentItemKind.NOTE,
+                title = note.effectiveTitle(),
+                moduleName = "NOTES",
+                formatExtension = "nxn",
+                folderId = note.folderId,
+                openedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    fun switchToRecentDocument(entry: RecentDocumentEntry) {
+        viewModelScope.launch {
+            val currentScreen = _activeScreen.value
+            val alreadyOpen = when {
+                entry.kind == RecentItemKind.NOTE && currentScreen is ActiveScreen.NoteEditor ->
+                    _activeNote.value?.id == entry.id
+                entry.kind == RecentItemKind.DOCUMENT && currentScreen is ActiveScreen.WriterEditor ->
+                    currentScreen.entity.id.toString() == entry.id
+                entry.kind == RecentItemKind.DOCUMENT && currentScreen is ActiveScreen.CalcEditor ->
+                    currentScreen.entity.id.toString() == entry.id
+                entry.kind == RecentItemKind.DOCUMENT && currentScreen is ActiveScreen.ImpressEditor ->
+                    currentScreen.entity.id.toString() == entry.id
+                entry.kind == RecentItemKind.DOCUMENT && currentScreen is ActiveScreen.PdfViewer ->
+                    currentScreen.entity.id.toString() == entry.id
+                else -> false
+            }
+            if (alreadyOpen) return@launch
+
+            // Autoguardado automático antes de cambiar sin diálogo de cierre
+            when (currentScreen) {
+                is ActiveScreen.WriterEditor,
+                is ActiveScreen.CalcEditor,
+                is ActiveScreen.ImpressEditor -> {
+                    if (_hasUnsavedChanges.value) {
+                        val savedOk = saveActiveDocumentInternal(silent = true)
+                        if (!savedOk) return@launch
                     }
                 }
-            }.onFailure {
-                _snackbarMessage.value = "Error al guardar: ${it.localizedMessage}"
+                is ActiveScreen.NoteEditor -> {
+                    noteAutoSaveJob?.cancel()
+                    val curNote = _activeNote.value
+                    if (curNote != null) {
+                        if (curNote.isCompletelyEmpty()) {
+                            if (curNote.isUnlocated && (activeNoteWasPersisted || notesRepository.getNoteById(curNote.id) != null)) {
+                                notesRepository.deleteNotePermanently(curNote.id)
+                            }
+                        } else {
+                            val savedNote = runCatching { persistAndSyncNote(curNote) }.getOrElse { err ->
+                                _snackbarMessage.value = "Error al autoguardar la nota: ${err.localizedMessage}"
+                                return@launch
+                            }
+                            if (savedNote.isUnlocated) {
+                                val prefs = preferences.settings.first()
+                                val treeUri = prefs.defaultNotesFolderUri?.let {
+                                    runCatching { android.net.Uri.parse(it) }.getOrNull()
+                                }
+                                if (treeUri != null) {
+                                    createAndWriteNoteInTree(
+                                        ctx = getApplication(),
+                                        current = savedNote,
+                                        treeUri = treeUri,
+                                        folderDisplayName = prefs.defaultNotesFolderName,
+                                        exitEditorAfterSave = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    clearActiveNoteState()
+                }
+                else -> Unit
+            }
+
+            // Abrir el documento/nota destino
+            when (entry.kind) {
+                RecentItemKind.NOTE -> {
+                    val found = notesRepository.getNoteById(entry.id)
+                    val isPrivate = found?.folderId?.let { fid ->
+                        notesRepository.getAllFoldersSnapshot()
+                            .firstOrNull { it.id == fid }?.name?.trim()
+                            .equals("Privadas", ignoreCase = true)
+                    } == true
+                    if (found == null || found.isTrashed || isPrivate) {
+                        preferences.removeRecentDocument(entry.id, RecentItemKind.NOTE)
+                        _snackbarMessage.value = "La nota «${entry.title}» ya no está disponible"
+                    } else {
+                        openNoteEditor(
+                            existingNote = found,
+                            initialType = found.type,
+                            returnToBrowser = false
+                        )
+                    }
+                }
+                RecentItemKind.DOCUMENT -> {
+                    val found = repository.getDocumentById(entry.id)
+                    if (found == null || found.isTrashed) {
+                        preferences.removeRecentDocument(entry.id, RecentItemKind.DOCUMENT)
+                        _snackbarMessage.value = "El documento «${entry.title}» ya no existe o no se puede abrir"
+                    } else {
+                        openDocument(found)
+                    }
+                }
             }
         }
     }
@@ -2164,6 +2319,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
             val prepared = if (existingNote != null) {
                 loaded.copy(lastOpenedAt = now).also { updated ->
                     notesRepository.saveNote(updated)
+                    recordOpenedNote(updated)
                 }
             } else {
                 loaded
@@ -2501,6 +2657,7 @@ class NexoDeskViewModel(application: Application) : AndroidViewModel(application
         if (!saved.isUnlocated) {
             syncNoteToSafUriIfLocated(saved)
         }
+        recordOpenedNote(saved)
         return saved
     }
 

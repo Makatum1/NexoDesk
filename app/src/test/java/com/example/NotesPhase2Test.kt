@@ -341,4 +341,66 @@ class NotesPhase2Test {
             openedTypes
         )
     }
+
+    @Test
+    fun `notes top bar shows recent documents button before search icon`() {
+        val recent = listOf(
+            com.example.data.RecentDocumentEntry(
+                id = "doc-1",
+                kind = com.example.data.RecentItemKind.DOCUMENT,
+                title = "Informe.docx",
+                moduleName = "WRITER",
+                formatExtension = "docx"
+            ),
+            com.example.data.RecentDocumentEntry(
+                id = "note-1",
+                kind = com.example.data.RecentItemKind.NOTE,
+                title = "Apuntes rápidos",
+                moduleName = "NOTES",
+                formatExtension = "nxn"
+            )
+        )
+        var picked: com.example.data.RecentDocumentEntry? = null
+        composeRule.setContent {
+            NexoDeskTheme(themeMode = AppThemeMode.LIGHT) {
+                NotesScreen(
+                    uiState = NotesUiState(visibleNotes = emptyList()),
+                    isDarkTheme = false,
+                    onBack = {},
+                    onSectionChange = {},
+                    onFolderFilterChange = {},
+                    onLabelFilterChange = {},
+                    onOnlyUnlocatedChange = {},
+                    onSearchQueryChange = {},
+                    onToggleViewMode = {},
+                    onSaveNote = { _, _, _, _, _, _ -> },
+                    onTogglePin = {},
+                    onToggleArchive = {},
+                    onTrashNote = {},
+                    onRestoreNote = {},
+                    onDeleteNotePermanently = {},
+                    onEmptyTrash = {},
+                    onCreateFolder = {},
+                    onRenameFolder = { _, _ -> },
+                    onDeleteFolder = { _, _ -> },
+                    onCreateLabel = {},
+                    onRenameLabel = { _, _ -> },
+                    onDeleteLabel = {},
+                    recentDocuments = recent,
+                    onSelectRecent = { picked = it }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("notes_recent_documents_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("notes_search_toggle_button").assertIsDisplayed()
+        val recentBounds = composeRule.onNodeWithTag("notes_recent_documents_button").fetchSemanticsNode().boundsInRoot
+        val searchBounds = composeRule.onNodeWithTag("notes_search_toggle_button").fetchSemanticsNode().boundsInRoot
+        assertTrue(recentBounds.left < searchBounds.left)
+
+        composeRule.onNodeWithTag("notes_recent_documents_button").performClick()
+        composeRule.onNodeWithText("Informe.docx").assertIsDisplayed()
+        composeRule.onNodeWithText("Apuntes rápidos").performClick()
+        assertEquals("note-1", picked?.id)
+    }
 }

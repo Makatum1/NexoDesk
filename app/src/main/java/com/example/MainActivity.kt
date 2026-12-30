@@ -184,6 +184,7 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
     var pendingCameraNoteId by remember { mutableStateOf<String?>(null) }
     var sendNoteDialogTarget by remember { mutableStateOf<com.example.model.notes.NoteModel?>(null) }
     val activeNote by viewModel.activeNote.collectAsStateWithLifecycle()
+    val recentDocuments by viewModel.recentDocuments.collectAsStateWithLifecycle()
     val noteCanUndo by viewModel.noteCanUndo.collectAsStateWithLifecycle()
     val noteCanRedo by viewModel.noteCanRedo.collectAsStateWithLifecycle()
     val playingAudioId by viewModel.noteAudioController.playingAttachmentId.collectAsStateWithLifecycle()
@@ -594,7 +595,9 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                         )
                     },
                     onExportNotesBackup = launchExportNotesBackup,
-                    onImportNotesBackup = launchImportNotesBackup
+                    onImportNotesBackup = launchImportNotesBackup,
+                    recentDocuments = recentDocuments,
+                    onSelectRecent = viewModel::switchToRecentDocument
                 )
             }
 
@@ -660,6 +663,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                             pickNoteAudioLauncher.launch(arrayOf("audio/*"))
                         },
                         onTogglePlayAudio = viewModel.noteAudioController::togglePlay,
+                        recentDocuments = recentDocuments,
+                        onSelectRecent = viewModel::switchToRecentDocument,
                         onSeekAudio = viewModel.noteAudioController::seekTo
                     )
                 } else {
@@ -833,6 +838,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                             openDocumentLauncher.launch(DocumentFormat.supportedMimeTypesFor(OfficeModule.WRITER))
                         },
                         onToggleTheme = toggleTheme,
+                        recentDocuments = recentDocuments,
+                        onSelectRecent = viewModel::switchToRecentDocument,
                         onUpdateDocument = { updated -> viewModel.updateWriterDocument { updated } },
                         onUndo = viewModel::undo,
                         onRedo = viewModel::redo,
@@ -895,6 +902,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                             openDocumentLauncher.launch(DocumentFormat.supportedMimeTypesFor(OfficeModule.CALC))
                         },
                         onToggleTheme = toggleTheme,
+                        recentDocuments = recentDocuments,
+                        onSelectRecent = viewModel::switchToRecentDocument,
                         onUpdateWorkbook = { updated -> viewModel.updateCalcWorkbook { updated } },
                         onUndo = viewModel::undo,
                         onRedo = viewModel::redo,
@@ -959,6 +968,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                             openDocumentLauncher.launch(DocumentFormat.supportedMimeTypesFor(OfficeModule.IMPRESS))
                         },
                         onToggleTheme = toggleTheme,
+                        recentDocuments = recentDocuments,
+                        onSelectRecent = viewModel::switchToRecentDocument,
                         onUpdatePresentation = { updated -> viewModel.updateImpressPresentation { updated } },
                         onUndo = viewModel::undo,
                         onRedo = viewModel::redo,
@@ -1026,6 +1037,8 @@ private fun NexoDeskAppRoot(viewModel: NexoDeskViewModel) {
                     onRename = { newName ->
                         viewModel.renameActivePdf(screen.entity, newName)
                     },
+                    recentDocuments = recentDocuments,
+                    onSelectRecent = viewModel::switchToRecentDocument,
                     onToggleTheme = toggleTheme,
                     onExportToDocx = {
                         viewModel.convertPdfToDocx(screen.entity)

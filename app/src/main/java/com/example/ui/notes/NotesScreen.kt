@@ -177,7 +177,9 @@ fun NotesScreen(
     onEditNoteReminder: (NoteModel) -> Unit = {},
     onOpenFullEditor: ((NoteModel?, NoteType) -> Unit)? = null,
     onExportNotesBackup: () -> Unit = {},
-    onImportNotesBackup: () -> Unit = {}
+    onImportNotesBackup: () -> Unit = {},
+    recentDocuments: List<com.example.data.RecentDocumentEntry> = emptyList(),
+    onSelectRecent: (com.example.data.RecentDocumentEntry) -> Unit = {}
 ) {
     var selectedIds by remember(uiState.section) { mutableStateOf<Set<String>>(emptySet()) }
     BackHandler(enabled = selectedIds.isNotEmpty()) { selectedIds = emptySet() }
@@ -472,6 +474,15 @@ fun NotesScreen(
                         }
                     },
                     actions = {
+                        com.example.ui.components.RecentDocumentsActionButton(
+                            recentDocuments = recentDocuments,
+                            currentItemId = null,
+                            currentItemKind = null,
+                            accentColor = NexoOrange,
+                            iconTint = MaterialTheme.colorScheme.onSurface,
+                            testTag = "notes_recent_documents_button",
+                            onSelectRecent = onSelectRecent
+                        )
                         IconButton(
                             onClick = {
                                 showSearchBar = !showSearchBar

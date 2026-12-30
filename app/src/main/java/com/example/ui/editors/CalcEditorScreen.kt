@@ -184,7 +184,9 @@ fun CalcEditorScreen(
     onTitleChange: (String) -> Unit,
     onNewDocument: (OfficeModule) -> Unit,
     onOpenFromDevice: () -> Unit,
-    onToggleTheme: () -> Unit,
+    onToggleTheme: () -> Unit = {},
+    recentDocuments: List<com.example.data.RecentDocumentEntry> = emptyList(),
+    onSelectRecent: (com.example.data.RecentDocumentEntry) -> Unit = {},
     onUpdateWorkbook: (CalcWorkbook) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -510,7 +512,10 @@ fun CalcEditorScreen(
             onUndo = onUndo,
             onRedo = onRedo,
             onToggleSidebar = { sidebarOpen = !sidebarOpen },
-            onToggleTheme = onToggleTheme
+            onToggleTheme = onToggleTheme,
+            recentDocuments = recentDocuments,
+            currentDocumentId = entity.id.toString(),
+            onSelectRecent = onSelectRecent
         )
 
         // 2. Barra Notebookbar (Ribbon) de Calc

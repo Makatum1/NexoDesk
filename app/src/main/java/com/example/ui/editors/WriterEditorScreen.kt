@@ -235,7 +235,9 @@ fun WriterEditorScreen(
     onTitleChange: (String) -> Unit,
     onNewDocument: (OfficeModule) -> Unit,
     onOpenFromDevice: () -> Unit,
-    onToggleTheme: () -> Unit,
+    onToggleTheme: () -> Unit = {},
+    recentDocuments: List<com.example.data.RecentDocumentEntry> = emptyList(),
+    onSelectRecent: (com.example.data.RecentDocumentEntry) -> Unit = {},
     onUpdateDocument: (WriterDocument) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -666,7 +668,10 @@ fun WriterEditorScreen(
             onUndo = onUndo,
             onRedo = onRedo,
             onToggleSidebar = { sidebarOpen = !sidebarOpen },
-            onToggleTheme = onToggleTheme
+            onToggleTheme = onToggleTheme,
+            recentDocuments = recentDocuments,
+            currentDocumentId = entity.id.toString(),
+            onSelectRecent = onSelectRecent
         )
 
         // 2. Barra de pestañas Notebookbar (menús persistentes hasta volver a pulsar, cambiar de pestaña, tocar fuera o atrás)

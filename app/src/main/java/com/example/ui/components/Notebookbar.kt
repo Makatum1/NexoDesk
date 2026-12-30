@@ -31,8 +31,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.ViewSidebar
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.LightMode
+import com.example.data.RecentDocumentEntry
+import com.example.data.RecentItemKind
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.HorizontalDivider
@@ -86,7 +86,10 @@ fun NexoDeskNotebookHeader(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onToggleSidebar: () -> Unit,
-    onToggleTheme: () -> Unit
+    onToggleTheme: () -> Unit = {},
+    recentDocuments: List<RecentDocumentEntry> = emptyList(),
+    currentDocumentId: String? = null,
+    onSelectRecent: (RecentDocumentEntry) -> Unit = {}
 ) {
     val accentColor = modulePrimaryColor(activeModule)
 
@@ -197,12 +200,15 @@ fun NexoDeskNotebookHeader(
                     testTag = "header_sidebar_toggle",
                     onClick = onToggleSidebar
                 )
-                OfficeToolbarButton(
-                    icon = if (isDarkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
-                    contentDescription = "Alternar modo oscuro/claro",
+                RecentDocumentsActionButton(
+                    recentDocuments = recentDocuments,
+                    currentItemId = currentDocumentId,
+                    currentItemKind = RecentItemKind.DOCUMENT,
                     accentColor = accentColor,
-                    testTag = "header_theme_toggle",
-                    onClick = onToggleTheme
+                    iconTint = accentColor,
+                    compactSize = true,
+                    testTag = "header_recent_documents_button",
+                    onSelectRecent = onSelectRecent
                 )
             }
 

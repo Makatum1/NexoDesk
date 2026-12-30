@@ -181,4 +181,51 @@ class NotesViewModelFlowTest {
             settingsJob.cancel()
         }
     }
+
+    @Test
+    fun `recent documents caps at 3 excludes Privadas and auto saves note on switch`() {
+        val vm = NexoDeskViewModel(context.applicationContext as Application)
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val recentJob = scope.launch { vm.recentDocuments.collect {} }
+        val notesJob = scope.launch { vm.notesUiState.collect {} }
+        try {
+            // Crear 2 notas normales y guardarlas
+            vm.openNoteEditor(null, NoteType.TEXT)
+            waitUntilMain { vm.activeNote.value != null }
+            val n1 = vm.activeNote.value!!.id
+            vm.updateActiveNote { it.copy(title = "Nota Uno", body = "Cuerpo 1") }
+            vm.flushActiveNoteAutoSave()
+            waitUntilMain { vm.recentDocuments.value.any { it.id == n1 } }
+
+            vm.openNoteEditor(null, NoteType.TEXT)
+            waitUntilMain { vm.activeNote.value != null && vm.activeNote.value!!.id != n1 }
+            val n2 = vm.activeNote.value!!.id
+            vm.updateActiveNote { it.copy(title = "Nota Dos", body = "Cuerpo 2 sin guardar manual") }
+            // Sin flush manual: switchToRecentDocument debe autoguardar Nota Dos y abrir Nota Uno
+            val targetN1 = vm.recentDocuments.value.first { it.id == n1 }
+            vm.switchToRecentDocument(targetN1)
+            waitUntilMain {
+                val scr = vm.activeScreen.value
+                scr is ActiveScreen.NoteEditor && scr.noteId == n1
+            }
+            waitUntilMain { vm.notesUiState.value.visibleNotes.any { it.id == n2 && it.title == "Nota Dos" } }
+            assertTrue(vm.notesUiState.value.visibleNotes.any { it.id == n2 && it.title == "Nota Dos" })
+
+            // Crear carpeta Privadas y verificar que una nota en ella no aparece en recientes
+            vm.createNoteFolder("Privadas")
+            waitUntilMain { vm.notesUiState.value.allFolders.any { it.name == "Privadas" } }
+            val privFolderId = vm.notesUiState.value.allFolders.first { it.name == "Privadas" }.id
+            vm.openNoteEditor(null, NoteType.TEXT)
+            waitUntilMain { vm.activeNote.value != null && vm.activeNote.value!!.id != n1 && vm.activeNote.value!!.id != n2 }
+            val privId = vm.activeNote.value!!.id
+            vm.updateActiveNote { it.copy(title = "Secreto", body = "Privado", folderId = privFolderId) }
+            vm.flushActiveNoteAutoSave()
+            waitUntilMain { (vm.notesUiState.value.folderNoteCounts[privFolderId] ?: 0) >= 1 }
+            assertFalse(vm.recentDocuments.value.any { it.id == privId })
+            assertTrue(vm.recentDocuments.value.size <= 3)
+        } finally {
+            recentJob.cancel()
+            notesJob.cancel()
+        }
+    }
 }

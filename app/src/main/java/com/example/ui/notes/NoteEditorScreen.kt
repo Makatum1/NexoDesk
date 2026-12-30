@@ -187,7 +187,9 @@ fun NoteEditorScreen(
     onToggleRecordAudio: () -> Unit = {},
     onPickAudioFile: () -> Unit = {},
     onTogglePlayAudio: (NoteAttachment) -> Unit = {},
-    onSeekAudio: (Long) -> Unit = {}
+    onSeekAudio: (Long) -> Unit = {},
+    recentDocuments: List<com.example.data.RecentDocumentEntry> = emptyList(),
+    onSelectRecent: (com.example.data.RecentDocumentEntry) -> Unit = {}
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -362,6 +364,15 @@ fun NoteEditorScreen(
                         }
                     },
                     actions = {
+                        com.example.ui.components.RecentDocumentsActionButton(
+                            recentDocuments = recentDocuments,
+                            currentItemId = note.id,
+                            currentItemKind = com.example.data.RecentItemKind.NOTE,
+                            accentColor = NexoOrange,
+                            iconTint = MaterialTheme.colorScheme.onSurface,
+                            testTag = "note_editor_recent_documents_button",
+                            onSelectRecent = onSelectRecent
+                        )
                         IconButton(
                             onClick = {
                                 onUpdateNote(true) { cur ->
